@@ -120,6 +120,9 @@
   .prow textarea { width:100%; box-sizing:border-box; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:8px; font:inherit; font-size:13px; line-height:1.5; resize:vertical; }
   .prow-b { display:flex; align-items:center; gap:8px; }
   .pmsg { color:var(--dim); font-size:13px; }
+  .subrow { padding:0 0 10px; }
+  .engdesc { color:var(--dim); font-size:13px; line-height:1.4; }
+  #pnote { display:block; margin-top:6px; line-height:1.4; }
 </style>
 </head>
 <body>
@@ -161,6 +164,7 @@
   <div id="tab-system" hidden>
     <div class="row"><label for="engsel">Engine<small id="engst">—</small></label>
       <select id="engsel"><option value="vanilla">Vanilla</option><option value="uncensored">Uncensored</option><option value="narrative">Narrative</option></select></div>
+    <div class="subrow"><small class="engdesc" id="engdesc"></small></div>
     <div class="row"><label>Model<small id="modelst">—</small></label></div>
     <div class="row"><label for="voicebtn">Voice service<small>Text to speech. Off by default to save compute.</small></label><span class="svc"><span class="svc-dot" id="voicedot"></span><button type="button" id="voicebtn" class="prev">Start</button></span></div>
     <div class="row"><label for="speechbtn">Speech service<small>Microphone transcription.</small></label><span class="svc"><span class="svc-dot" id="speechdot"></span><button type="button" id="speechbtn" class="prev">Start</button></span></div>
@@ -168,7 +172,7 @@
     <div class="row"><label for="pengsel">System prompt<small>Per engine. Edit and save.</small></label>
       <select id="pengsel"><option value="vanilla">Vanilla</option><option value="uncensored">Uncensored</option><option value="narrative">Narrative</option></select></div>
     <div class="prow"><textarea id="ptext" rows="6" spellcheck="false"></textarea>
-      <div class="prow-b"><button type="button" id="psave" class="prev">Save</button><button type="button" id="pload" class="prev">Reload</button><span id="pmsg" class="pmsg"></span></div></div>
+      <div class="prow-b"><button type="button" id="psave" class="prev">Save</button><button type="button" id="pload" class="prev">Reload</button><span id="pmsg" class="pmsg"></span></div><small id="pnote" class="pmsg"></small></div>
   </div>
 </div>
 <div id="log"></div>
@@ -751,6 +755,8 @@ function showPkg(st) {
     else if (st.parts.model) { eng.textContent = 'Live: other'; }
     else { eng.textContent = 'Model off'; }
   }
+  updateEngDesc();
+  if (think) { const narr = st.engine === 'narrative'; think.disabled = narr; const tr = think.closest('.row'); if (tr) tr.style.opacity = narr ? '.55' : ''; }
   applyCaps(st);
 }
 function svc(btnId, up, busy) { const b = $(btnId); if (!b) return; b.textContent = up ? 'Stop' : 'Start'; b.disabled = !!busy; const dot = $(btnId.replace('btn', 'dot')); if (dot) dot.classList.toggle('on', !!up); }
@@ -803,16 +809,24 @@ $('tab-b-sys').onclick = () => selTab(true);
 $('voicebtn').onclick = async () => { const st = await pkgStatus(); if (!st) return; await api('/' + (st.parts.voice ? 'stop' : 'start'), { method: 'POST', body: JSON.stringify({ part: 'voice' }) }); pollSoon(); };
 $('speechbtn').onclick = async () => { const st = await pkgStatus(); if (!st) return; await api('/' + (st.parts.speech ? 'stop' : 'start'), { method: 'POST', body: JSON.stringify({ part: 'speech' }) }); pollSoon(); };
 const pengsel = $('pengsel'), ptext = $('ptext');
-async function loadPrompt() { try { const r = await api('/prompt?engine=' + pengsel.value); if (r.ok) { const j = await r.json(); ptext.value = j.text || ''; } } catch {} }
+const ENGDESC = {
+  vanilla: 'Stock model. Most accurate and best-behaved for everyday tasks.',
+  uncensored: 'Abliterated. Answers anything, strong general ability, few refusals.',
+  narrative: 'Storytelling specialist. Vivid prose and roleplay; web tools off.'
+};
+function updateEngDesc() { const e = $('engdesc'); if (e) e.textContent = ENGDESC[engsel.value] || ''; }
+function updatePNote() { const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'This model uses a Mistral template with no dedicated system-prompt slot, so it follows these instructions loosely.' : ''; }
+async function loadPrompt() { updatePNote(); try { const r = await api('/prompt?engine=' + pengsel.value); if (r.ok) { const j = await r.json(); ptext.value = j.text || ''; } } catch {} }
 pengsel.onchange = loadPrompt;
 $('pload').onclick = loadPrompt;
 $('psave').onclick = async () => { try { const r = await api('/prompt', { method: 'POST', body: JSON.stringify({ engine: pengsel.value, text: ptext.value }) }); $('pmsg').textContent = r.ok ? 'Saved' : 'Failed'; } catch { $('pmsg').textContent = 'Failed'; } setTimeout(() => { $('pmsg').textContent = ''; }, 1600); };
 const engsel = $('engsel');
 function watchEngine() { clearInterval(pkgPoll); pkgPoll = setInterval(async () => { const st = await pkgStatus(); showPkg(st); if (st && !st.model_busy && !st.busy) clearInterval(pkgPoll); }, 2500); }
 engsel.onchange = async () => {
+  updateEngDesc();
   const which = engsel.value;
   if (which === liveEngine) return;
-  if (!confirm('Switch engine to ' + (which.charAt(0).toUpperCase() + which.slice(1)) + '? The model reloads \u2014 about 30 to 60 seconds, and chat is unavailable until it is live.')) { if (liveEngine) engsel.value = liveEngine; return; }
+  if (!confirm('Switch engine to ' + (which.charAt(0).toUpperCase() + which.slice(1)) + '? The model reloads \u2014 about 30 to 60 seconds, and chat is unavailable until it is live.')) { if (liveEngine) { engsel.value = liveEngine; updateEngDesc(); } return; }
   engSwitching = which;
   try { await api('/engine', { method: 'POST', body: JSON.stringify({ engine: which }) }); } catch {}
   showPkg(await pkgStatus()); watchEngine();

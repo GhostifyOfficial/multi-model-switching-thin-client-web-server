@@ -112,8 +112,8 @@ MODEL_BACKENDS = {
                            "--alias", "qwen4-35b-a3b-uncensored", "--no-warmup", *TUNE_FLAGS]},
     "narrative": {"alias": "rocinante-x-12b", "log": "llama-narrative.log",
                   "cmd": [LLAMA_SERVER, "-m", os.path.join(CAND, "Rocinante-X-12B-v1-IQ4_XS.gguf"),
-                          "--host", "127.0.0.1", "--port", "8091", "--ctx-size", "16384",
-                          "--n-gpu-layers", "20", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+                          "--host", "127.0.0.1", "--port", "8091", "--ctx-size", "8192",
+                          "--n-gpu-layers", "30", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
                           "--jinja", "--flash-attn", "on", "--alias", "rocinante-x-12b", "--no-warmup"]},
 }
 PARTS = {
@@ -123,7 +123,7 @@ PARTS = {
               "log": "strata-voice.log"},
     "speech": {"port": 8093, "probe": "/",
                "cmd": [r"D:\AI\whisper-cuda\Release\whisper-server.exe", "-m", r"D:\AI\whisper\ggml-large-v3-turbo-q5_0.bin",
-                       "--host", "127.0.0.1", "--port", "8093", "-t", "4", "-l", "en", "-sns", "--vad",
+                       "--host", "127.0.0.1", "--port", "8093", "-t", "4", "-ng", "-l", "en", "-sns", "--vad",
                        "--vad-model", r"D:\AI\whisper\ggml-silero-v5.1.2.bin"],
                "log": "whisper.log"},
     "voice": {"port": 8095, "probe": "/",
@@ -688,7 +688,8 @@ class Handler(BaseHTTPRequestHandler):
     # chat with our system prompt and tools; tool calls are run here
     def chat(self, req: dict):
         msgs = list(req.get("messages") or [])
-        sp = system_prompt(current_engine())
+        eng = current_engine()
+        sp = system_prompt(eng)
         if sp and not any(m.get("role") == "system" for m in msgs):
             msgs.insert(0, {"role": "system", "content": sp})
         stream = bool(req.get("stream"))
@@ -709,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             LAST = 2                                     # two rounds of lookups at most, then answer
             for rnd in range(LAST + 1):
-                tools_on = bool(TOOLS) and rnd < LAST
+                tools_on = bool(TOOLS) and eng != "narrative" and rnd < LAST   # storytelling engine: no web tools
                 if rnd == LAST and any(m.get("role") == "tool" for m in msgs):
                     msgs.append({"role": "user", "content": "Answer my question now from the results above, briefly. Do not call any tools."})
                 body = dict(req, messages=msgs, stream=stream)
