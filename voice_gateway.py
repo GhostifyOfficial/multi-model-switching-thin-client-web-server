@@ -1,0 +1,899 @@
+"""Phone gateway for the local Strata server: web tools, speech in, speech out.
+
+Listens on 0.0.0.0:9932 (Tailscale https proxies to it). Every route except the
+page needs the key from D:\\Gemma\\api-key.txt (Authorization: Bearer <key>).
+
+  /                     chat page
+  /v1/chat/completions  to Strata (127.0.0.1:8091); adds the system prompt and the
+                        web tools when the client sends none, and runs tool calls here
+  /v1/*                 other routes passed to Strata unchanged
+  /tts, /v1/audio/speech  {"text"|"input": "...", "voice": "..."} -> audio/wav (Kokoro, Piper fallback)
+  /stt                  16 kHz WAV -> {"text": "..."} (whisper.cpp on 127.0.0.1:8093)
+  /status, /start, /stop  state of the model, speech recognizer and voice; start or shut them down
+  /chats                saved chats: GET list; GET, PUT, DELETE /chats/<id> (files in D:\\Gemma\\chats)
+"""
+import datetime
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+KEY = open(os.path.join(HERE, "api-key.txt"), encoding="utf-8").read().strip()
+UPSTREAM = ("127.0.0.1", 8091)
+WHISPER = ("127.0.0.1", 8093)
+KOKORO = ("127.0.0.1", 8094)
+POCKET = ("127.0.0.1", 8095)
+PIPER = r"D:\AI\piper\piper\piper.exe"
+PIPER_VOICE = r"D:\AI\piper\voices\en_US-norman-medium.onnx"
+PORT = int(os.environ.get("GATEWAY_PORT", "9932"))
+PAGE = os.path.join(HERE, "voice_chat.html")
+PROMPT_FILE = os.path.join(HERE, "system-prompt.txt")
+CHATS = os.path.join(HERE, "chats")
+os.makedirs(CHATS, exist_ok=True)
+CHAT_ID = re.compile(r"^/chats/([a-z0-9]{4,40})$")
+TTS_LOCK = threading.Semaphore(2)
+HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
+       "proxy-authorization", "proxy-authenticate", "host", "content-length",
+       "origin", "referer", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"}
+
+try:
+    import websearch_mcp as web
+    TOOL_FUNCS = {"web_search": web.search, "web_news": web.news, "web_fetch": web.fetch, "web_weather": web.weather}
+except Exception as e:  # tools off, chat still works
+    sys.stderr.write("web tools unavailable: %s\n" % e)
+    TOOL_FUNCS = {}
+
+
+def _fn(name, desc, props, required):
+    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {
+        "type": "object", "properties": props, "required": required}}}
+
+
+TOOLS = [
+    _fn("web_search", "Search the web. Returns title, URL and snippet per result. If the snippets answer the "
+        "question, answer at once; otherwise call web_fetch on the one best URL.",
+        {"query": {"type": "string"}}, ["query"]),
+    _fn("web_news", "Recent news articles with dates. Use for current events, sports results, recent releases. "
+        "Do not put dates in the query.", {"query": {"type": "string"}}, ["query"]),
+    _fn("web_fetch", "Main text of one web page.", {"url": {"type": "string"}}, ["url"]),
+    _fn("web_weather", "Current weather and 7-day forecast for a place name. Always use this for weather.",
+        {"location": {"type": "string"}}, ["location"]),
+] if TOOL_FUNCS else []
+
+
+def system_prompt() -> str:
+    try:
+        text = open(PROMPT_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        text = ""
+    return text.replace("{date}", datetime.date.today().strftime("%A, %B %d, %Y"))
+
+
+# ---------- the package: model, speech recognizer, voice
+
+STATIC = {"favicon.ico": ("ai.ico", "image/x-icon"), "icon.svg": ("icon.svg", "image/svg+xml"),
+          "icon-180.png": ("icon-180.png", "image/png"), "icon-192.png": ("icon-192.png", "image/png"),
+          "icon-512.png": ("icon-512.png", "image/png"), "manifest.json": ("manifest.json", "application/manifest+json")}
+LOGS = os.path.join(HERE, "tools")
+PY315 = r"C:\Users\ghost\AppData\Local\Python\pythoncore-3.15-64\python.exe"
+STRATA_BIN = r"C:\Users\ghost\AppData\Local\Strata\terminal\current\bin\strata.cmd"
+LLAMA_SERVER = r"D:\AI\llama-cuda\llama-server.exe"
+CAND = r"D:\Gemma\candidates"
+# Optional extra HTTPS listener on a fixed LAN IP using a Tailscale cert; both unset -> skipped.
+TS_HOST = os.environ.get("GW_TS_HOST", "")
+LAN_IP = os.environ.get("GW_LAN_IP", "")
+# llama.cpp speed/behaviour tuning (flag names checked against this build's --help)
+TUNE_FLAGS = ["-fa", "--reasoning-format", "none", "--chat-template-kwargs", "{\"enable_thinking\": false}"]
+MODEL_BACKENDS = {
+    "censored": {"alias": "qwen4-35b-a3b-stock", "log": "strata-stock.log",
+                 "cmd": ["cmd", "/c", STRATA_BIN, "serve", "--profile",
+                         os.path.join(HERE, "tools", "strata-stock.json"), "--host", "127.0.0.1", "--port", "8091"]},
+    "regular": {"alias": "qwen4-35b-a3b-uncensored", "log": "llama-uncensored.log",
+                "cmd": [LLAMA_SERVER, "-m", os.path.join(CAND, "Qwen4-UD-IQ3_XXS-00001-of-00002.gguf"),
+                        "--mmproj", os.path.join(CAND, "mmproj-BF16.gguf"), "--host", "127.0.0.1", "--port", "8091",
+                        "--ctx-size", "32768", "--n-gpu-layers", "99", "--n-cpu-moe", "999",
+                        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
+                        "--alias", "qwen4-35b-a3b-uncensored", "--no-warmup", *TUNE_FLAGS]},
+}
+PARTS = {
+    "model": {"port": 8091, "probe": "/v1/models",
+              "cmd": ["cmd", "/c", r"C:\Users\ghost\AppData\Local\Strata\terminal\current\bin\strata.cmd", "serve", "--profile",
+                      os.path.join(HERE, "tools", "strata-disciplined.json"), "--host", "127.0.0.1", "--port", "8091"],
+              "log": "strata-voice.log"},
+    "speech": {"port": 8093, "probe": "/",
+               "cmd": [r"D:\AI\whisper-cuda\Release\whisper-server.exe", "-m", r"D:\AI\whisper\ggml-large-v3-turbo-q5_0.bin",
+                       "--host", "127.0.0.1", "--port", "8093", "-t", "4", "-l", "en", "-sns", "--vad",
+                       "--vad-model", r"D:\AI\whisper\ggml-silero-v5.1.2.bin"],
+               "log": "whisper.log"},
+    "voice": {"port": 8095, "probe": "/",
+              "cmd": [r"D:\AI\pocket\venv\Scripts\python.exe", "-u", os.path.join(HERE, "pocket_server.py")],
+              "log": "pocket.log"},
+}
+STATE = {"busy": "", "model_busy": ""}   # package: "", "starting", "stopping"; model_busy: "", "starting"
+COMPONENTS_FILE = os.path.join(HERE, "components.txt")   # launcher writes which parts this profile runs
+
+
+def enabled_parts() -> set:
+    """Parts this profile is meant to run (launcher writes them). Default: all."""
+    try:
+        want = {x for x in open(COMPONENTS_FILE, encoding="utf-8").read().split() if x in PARTS}
+        return want or set(PARTS)
+    except OSError:
+        return set(PARTS)
+
+
+def start_part(name):
+    p = PARTS[name]
+    log = open(os.path.join(LOGS, p["log"]), "ab")
+    subprocess.Popen(p["cmd"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=NOWIN, cwd=HERE)
+
+
+def stop_part(name):
+    cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if name == "speech":
+        subprocess.run(["taskkill", "/im", "whisper-server.exe", "/f"], capture_output=True, creationflags=cf)
+    elif name == "voice":
+        ps = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*pocket_server.py*' "
+              "-or $_.CommandLine -like '*kokoro_server.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, creationflags=cf)
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+
+def part_up(name) -> bool:
+    p = PARTS[name]
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", p["port"], timeout=2)
+        conn.request("GET", p["probe"])
+        ok = conn.getresponse().status < 500
+        conn.close()
+        return ok
+    except OSError:
+        return False
+
+
+def status() -> dict:
+    up = {n: part_up(n) for n in PARTS}
+    en = enabled_parts()
+    return {"parts": up, "enabled": sorted(en), "busy": STATE["busy"], "model_busy": STATE["model_busy"],
+            "engine": current_engine(), "all": all(up[n] for n in en)}
+
+
+def unthrottle(pids):
+    """Windows slows background programs (EcoQoS). Turn that off and raise priority a step."""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class PPTS(ctypes.Structure):
+            _fields_ = [("Version", wt.ULONG), ("ControlMask", wt.ULONG), ("StateMask", wt.ULONG)]
+        k = ctypes.WinDLL("kernel32")
+        for pid in pids:
+            h = k.OpenProcess(0x0200 | 0x0400, False, int(pid))
+            if h:
+                st = PPTS(1, 1 | 4, 0)
+                k.SetProcessInformation(h, 4, ctypes.byref(st), ctypes.sizeof(st))
+                k.SetPriorityClass(h, 0x8000)
+                k.CloseHandle(h)
+    except Exception as e:
+        sys.stderr.write("unthrottle: %s\n" % e)
+
+
+def find_pids() -> list:
+    """Process ids of the package (not this gateway)."""
+    ps = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'strata.exe','strata-vision.exe','whisper-server.exe','llama-server.exe' "
+          "-or $_.CommandLine -like '*kokoro_server.py*' -or $_.CommandLine -like '*pocket_server.py*' -or ($_.Name -eq 'python.exe' -and $_.ExecutablePath -like '*\\Strata\\*') } "
+          "| ForEach-Object ProcessId")
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    return [int(x) for x in out.split() if x.isdigit()]
+
+
+def start_package():
+    """Bring up the enabled speech/voice services. The model backend is owned by the
+    launcher (stock via Strata, uncensored via llama-server); this never starts or kills it."""
+    if STATE["busy"]:
+        return
+    STATE["busy"] = "starting"
+    try:
+        import time
+        en = enabled_parts()
+        for name in ("speech", "voice"):
+            if name in en and not part_up(name):
+                start_part(name)
+        for _ in range(60):
+            if all(part_up(n) for n in en):
+                break
+            time.sleep(2)
+        unthrottle(find_pids())
+        warm()
+        if "speech" in en:                    # the first GPU run of the speech recognizer is slow; do it now
+            try:
+                sample = os.path.join(LOGS, "stt-16k.wav")
+                if os.path.exists(sample):
+                    transcribe(open(sample, "rb").read())
+            except OSError:
+                pass
+    finally:
+        STATE["busy"] = ""
+
+
+def stop_package():
+    if STATE["busy"]:
+        return
+    STATE["busy"] = "stopping"
+    try:
+        subprocess.run(["taskkill", "/im", "llama-server.exe", "/f"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for pid in find_pids():
+            subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    finally:
+        STATE["busy"] = ""
+
+
+def warm():
+    """Fill the model's prompt cache with the system prompt and tool list so the first question is fast."""
+    import time
+    for _ in range(60):
+        try:
+            body = {"model": "x", "max_tokens": 1, "tools": TOOLS,
+                    "messages": [{"role": "system", "content": system_prompt()}, {"role": "user", "content": "hi"}]}
+            conn, r = upstream(body)
+            r.read()
+            conn.close()
+            if r.status == 200:
+                return
+        except OSError:
+            pass
+        time.sleep(5)
+
+
+# ---------- model engine: censored (Strata stock) or regular (llama.cpp uncensored)
+
+def current_engine():
+    """Which backend is live on 8091, by the model id it reports. None if the model is down."""
+    try:
+        conn = http.client.HTTPConnection(*UPSTREAM, timeout=3)
+        conn.request("GET", "/v1/models")
+        d = json.loads(conn.getresponse().read())
+        conn.close()
+        mid = ((d.get("data") or [{}])[0] or {}).get("id", "")
+    except (OSError, ValueError, IndexError):
+        return None
+    for k, b in MODEL_BACKENDS.items():
+        if b["alias"] == mid:
+            return k
+    return mid or None
+
+
+def kill_model():
+    cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(["taskkill", "/im", "llama-server.exe", "/f"], capture_output=True, creationflags=cf)
+    ps = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'strata.exe','strata-vision.exe' "
+          "-or ($_.Name -eq 'python.exe' -and $_.ExecutablePath -like '*\\Strata\\*') } "
+          "| ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, creationflags=cf)
+
+
+def switch_engine(which):
+    if which not in MODEL_BACKENDS or STATE["model_busy"]:
+        return
+    STATE["model_busy"] = "starting"
+    try:
+        import time
+        if current_engine() != which:
+            kill_model()
+            time.sleep(3)
+            b = MODEL_BACKENDS[which]
+            log = open(os.path.join(LOGS, b["log"]), "ab")
+            subprocess.Popen(b["cmd"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=NOWIN, cwd=HERE)
+            for _ in range(150):
+                if current_engine() == which:
+                    break
+                time.sleep(2)
+        unthrottle(find_pids())
+        warm()
+    finally:
+        STATE["model_busy"] = ""
+
+
+# ---------- speech out
+
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\u2B00-\u2BFF\uFE0F\u200D\u20E3]")
+
+
+UNITS = {"h": "hour", "hr": "hour", "hour": "hour", "d": "day", "day": "day", "wk": "week", "week": "week",
+         "mo": "month", "month": "month", "yr": "year", "year": "year", "min": "minute", "minute": "minute",
+         "s": "second", "sec": "second", "second": "second", "night": "night", "person": "person", "unit": "unit",
+         "kg": "kilogram", "lb": "pound", "gal": "gallon", "mile": "mile", "mi": "mile", "km": "kilometer", "l": "liter"}
+FRACTIONS = {"1/2": "one half", "1/3": "one third", "2/3": "two thirds", "1/4": "one quarter", "3/4": "three quarters",
+             "1/8": "one eighth", "24/7": "twenty four seven", "50/50": "fifty fifty"}
+
+
+SAY_AS_WORD = {"RAM", "ROM", "NASA", "RISC", "NATO", "LAN", "WAN", "PIN", "SIM", "RAID", "ASCII", "UNIX", "GIF", "JPEG",
+               "DOS", "CAN", "UART", "LASER", "RADAR", "SCUBA", "AIDS", "FIFA", "OPEC", "WAV", "MIDI", "SONAR", "CAPTCHA", "NAND", "NOR"}
+SAY_AS = {"PSRAM": "P S RAM", "SRAM": "S RAM", "DRAM": "D RAM", "SDRAM": "S D RAM", "EEPROM": "E E PROM",
+          "NVRAM": "N V RAM", "VRAM": "V RAM", "LPDDR": "L P D D R", "I2C": "I squared C", "I2S": "I two S", "Wi-Fi": "Wi-Fi", "SQL": "sequel", "GUI": "gooey", "MHz": "megahertz",
+          "GHz": "gigahertz", "kHz": "kilohertz", "GB": "gigabytes", "MB": "megabytes", "KB": "kilobytes", "TB": "terabytes",
+          "mAh": "milliamp hours", "mA": "milliamps"}
+ABBREV = [(r"\bvs\.?(?=\s)", "versus"), (r"\be\.g\.", "for example"), (r"\bi\.e\.", "that is"), (r"\betc\.", "et cetera"),
+          (r"\bapprox\.", "approximately"), (r"\bca\.(?=\s*\d)", "about"), (r"\bno\.(?=\s*\d)", "number")]
+
+
+def acronyms(t: str) -> str:
+    """Spell out letter abbreviations (BLE, ESP, USB) the way people say them; keep ones said as words (RAM, NASA)."""
+    for k, v in SAY_AS.items():
+        t = re.sub(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", v, t)
+    for pat, rep in ABBREV:
+        t = re.sub(pat, rep, t, flags=re.I)
+
+    def spell(m):
+        w = m.group(0)
+        return w if w in SAY_AS_WORD else " ".join("eigh" if ch == "A" else ch for ch in w)
+    t = re.sub(r"(?<![A-Za-z])([A-Z]{2,5})s\b", lambda m: " ".join("eigh" if c == "A" else c for c in m.group(1)) + "'s" if m.group(1) not in SAY_AS_WORD else m.group(0), t)  # GPIOs
+    t = re.sub(r"(?<![A-Za-z])[A-Z]{2,5}(?![a-z])", spell, t)          # BLE -> B L E, ESP32 -> E S P32
+    t = re.sub(r"(?<=[A-Z])(\d)", r" \1", t)                              # E S P32 -> E S P 32
+    t = re.sub(r"\b([A-Z])(\d+)\b", r"\1 \2", t)                          # C6 -> C 6
+    t = re.sub(r"(?<=[A-Z0-9])-(?=[A-Z0-9])", " ", t)                    # 32-C 6 -> 32 C 6, E S P-I D F
+    return t
+
+
+def slashes(t: str) -> str:
+    """Say each kind of slash the way a person would."""
+    t = re.sub(r"\bw/o\b", "without", t, flags=re.I)
+    t = re.sub(r"\bw/(?=\s)", "with", t, flags=re.I)
+    t = re.sub(r"\bn/a\b", "not applicable", t, flags=re.I)
+    t = re.sub(r"\band/or\b", "and or", t, flags=re.I)
+    t = re.sub(r"\b(km|mi|m|ft)/(h|hr|s)\b", lambda m: {"km": "kilometers", "mi": "miles", "m": "meters", "ft": "feet"}[m.group(1)]
+               + " per " + ("hour" if m.group(2) != "s" else "second"), t)
+    t = re.sub(r"\b(\d{1,4})/(\d{1,2})/(\d{2,4})\b", r"\1 \2 \3", t)                       # dates: 18/12/2026
+    t = re.sub(r"(?<![\w/])(\d+/\d+)(?![\w/])", lambda m: FRACTIONS.get(m.group(1), m.group(1).replace("/", " over ")), t)
+    t = re.sub(r"(\d[\d.,]*\s*%?)\s*/\s*([A-Za-z]+)\b",                                      # $5/month, 3/day
+               lambda m: m.group(1) + " per " + UNITS[m.group(2).lower()] if m.group(2).lower() in UNITS else m.group(0), t)
+    t = re.sub(r"\b[a-z](?:/[a-z])+\b", lambda m: ", ".join(m.group(0).split("/")), t)          # b/g/n -> b, g, n
+    t = re.sub(r"\b([A-Z0-9][A-Z0-9-]{0,7})/(?=[A-Z0-9][A-Z0-9-]{0,7}\b)", r"\1 ", t)          # I/O, SD/MMC, TCP/IP
+    t = re.sub(r"\b([A-Za-z][a-z]*)/([A-Za-z][a-z]*)\b", r"\1 or \2", t)                     # news/weather
+    return t.replace("/", " ")
+
+
+def speakable(t: str) -> str:
+    t = re.sub(r"<think>.*?</think>", " ", t, flags=re.S)
+    t = re.sub(r"```.*?```", " ", t, flags=re.S)
+    t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", t)
+    t = re.sub(r"https?://\S+|www\.\S+", " ", t)
+    t = EMOJI.sub(" ", t)
+    t = re.sub(r"(\d)\s*[-\u2013]\s*(\d)", r"\1 to \2", t)
+    t = re.sub(r"(\d)\s*%", r"\1 percent", t)
+    t = re.sub(r"(\d)\s*\u00b0\s*F\b", r"\1 degrees", t)
+    t = re.sub(r"(\d)\s*\u00b0\s*C\b", r"\1 degrees Celsius", t)
+    t = t.replace("\u00b0", " degrees").replace("&", " and ").replace("~", "about ")
+    t = re.sub(r"\*+|_{2,}", "", t)
+    t = slashes(t)
+    t = acronyms(t)
+    t = re.sub(r"\s*\(\s*", ", ", t)
+    t = re.sub(r"\s*\)\s*([.,;:!?])", r"\1", t)
+    t = re.sub(r"\s*\)\s*", ", ", t)
+    t = re.sub(r"[*_#>`|/\\\[\]{}<>^=+]", " ", t)
+    t = re.sub(r"^\s*[-\u2022]\s+", "", t, flags=re.M)
+    t = t.replace("\u2014", ", ").replace(" - ", ", ")
+    return " ".join(t.split())[:4000]
+
+
+def synth(text: str, voice: str = "") -> bytes:
+    text = speakable(text)
+    if not text:
+        return b""
+    for host in (POCKET, KOKORO):
+        try:
+            conn = http.client.HTTPConnection(*host, timeout=120)
+            conn.request("POST", "/tts", body=json.dumps({"text": text, "voice": voice}),
+                         headers={"Content-Type": "application/json"})
+            r = conn.getresponse()
+            data = r.read()
+            conn.close()
+            if r.status == 200 and len(data) > 44:
+                return data
+        except OSError:
+            pass
+    fd, path = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        with TTS_LOCK:
+            subprocess.run([PIPER, "-m", PIPER_VOICE, "-f", path, "-q"], input=text.encode("utf-8"),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        with open(path, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+# ---------- speech in
+
+def transcribe(wav: bytes) -> bytes:
+    b = "----gw%d" % threading.get_ident()
+    parts = []
+    for name, val in (("response_format", "json"), ("temperature", "0.0")):
+        parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (b, name, val)).encode())
+    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n"
+                  "Content-Type: audio/wav\r\n\r\n" % b).encode() + wav + b"\r\n")
+    parts.append(("--%s--\r\n" % b).encode())
+    conn = http.client.HTTPConnection(*WHISPER, timeout=120)
+    try:
+        conn.request("POST", "/inference", body=b"".join(parts),
+                     headers={"Content-Type": "multipart/form-data; boundary=" + b})
+        data = conn.getresponse().read()
+    finally:
+        conn.close()
+    try:
+        text = json.loads(data).get("text", "")
+    except ValueError:
+        text = ""
+    text = re.sub(r"\[[A-Z _]+\]|\([a-z ]+\)", " ", text)
+    return json.dumps({"text": " ".join(text.split())}).encode()
+
+
+# ---------- tools
+
+def run_tool(name: str, args_json: str) -> str:
+    try:
+        args = json.loads(args_json or "{}")
+    except ValueError:
+        return "The tool arguments were not valid JSON."
+    f = TOOL_FUNCS.get(name)
+    if not f:
+        return "Unknown tool %s." % name
+    try:
+        return str(f(**args))[:6000]
+    except Exception as e:
+        return "Tool failed: %s" % e
+
+
+TEXT_CALL = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.S)
+
+
+def calls_in_text(text: str) -> dict:
+    """The model sometimes writes a tool call as plain text, which the engine passes on as the answer.
+    Read both forms it uses: <function=name><parameter=key>value</parameter></function> and JSON."""
+    found = {}
+    for i, block in enumerate(TEXT_CALL.findall(text)):
+        m = re.search(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", block, re.S)
+        if m:
+            args = {k: v.strip() for k, v in re.findall(r"<parameter=([\w.-]+)>(.*?)(?:</parameter>|$)", m.group(2), re.S)}
+            found[i] = {"id": "", "name": m.group(1), "args": json.dumps(args)}
+            continue
+        try:
+            j = json.loads(block)
+            found[i] = {"id": "", "name": j["name"], "args": json.dumps(j.get("arguments") or {})}
+        except (ValueError, KeyError, TypeError):
+            pass
+    return {k: v for k, v in found.items() if v["name"] in TOOL_FUNCS}
+
+
+def upstream(body: dict):
+    conn = http.client.HTTPConnection(*UPSTREAM, timeout=600)
+    conn.request("POST", "/v1/chat/completions", body=json.dumps(body),
+                 headers={"Content-Type": "application/json"})
+    return conn, conn.getresponse()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    server_version = "gateway"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def authed(self) -> bool:
+        h = self.headers.get("Authorization", "")
+        given = h[7:].strip() if h.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
+        if given == KEY:
+            return True
+        self.reply(401, b'{"error":"bad or missing API key"}', "application/json")
+        return False
+
+    def reply(self, code, body: bytes, ctype: str):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self) -> bytes:
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def do_GET(self):
+        name = self.path.lstrip("/")
+        if name in STATIC:
+            with open(os.path.join(HERE, "web", STATIC[name][0]), "rb") as f:
+                return self.reply(200, f.read(), STATIC[name][1])
+        if self.path in ("/", "/index.html"):
+            with open(PAGE, "rb") as f:
+                return self.reply(200, f.read(), "text/html; charset=utf-8")
+        if self.path == "/status":
+            if self.authed():
+                self.reply(200, json.dumps(status()).encode(), "application/json")
+            return
+        if self.path == "/chats":
+            if not self.authed():
+                return
+            out = []
+            for f in os.listdir(CHATS):
+                if f.endswith(".json"):
+                    try:
+                        with open(os.path.join(CHATS, f), encoding="utf-8") as fh:
+                            c = json.load(fh)
+                        out.append({"id": c["id"], "title": c.get("title", ""), "updated": c.get("updated", 0)})
+                    except (OSError, ValueError, KeyError):
+                        pass
+            out.sort(key=lambda c: c["updated"], reverse=True)
+            return self.reply(200, json.dumps(out).encode(), "application/json")
+        m = CHAT_ID.match(self.path)
+        if m:
+            if not self.authed():
+                return
+            path = os.path.join(CHATS, m.group(1) + ".json")
+            if not os.path.exists(path):
+                return self.reply(404, b'{"error":"no such chat"}', "application/json")
+            with open(path, "rb") as fh:
+                return self.reply(200, fh.read(), "application/json")
+        if self.path.startswith("/v1/"):
+            if self.authed():
+                self.proxy(b"")
+            return
+        self.reply(404, b"not found", "text/plain")
+
+    def do_PUT(self):
+        data = self.body()
+        m = CHAT_ID.match(self.path)
+        if not m:
+            return self.reply(404, b"not found", "text/plain")
+        if not self.authed():
+            return
+        try:
+            c = json.loads(data)
+            c["id"] = m.group(1)
+            c["messages"] = [{"role": x["role"], "content": str(x["content"])} for x in c.get("messages", [])
+                             if x.get("role") in ("user", "assistant")]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return self.reply(400, b'{"error":"bad chat"}', "application/json")
+        tmp = os.path.join(CHATS, m.group(1) + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(c, fh, ensure_ascii=False)
+        os.replace(tmp, os.path.join(CHATS, m.group(1) + ".json"))
+        self.reply(200, b'{"ok":true}', "application/json")
+
+    def do_DELETE(self):
+        m = CHAT_ID.match(self.path)
+        if not m:
+            return self.reply(404, b"not found", "text/plain")
+        if not self.authed():
+            return
+        try:
+            os.remove(os.path.join(CHATS, m.group(1) + ".json"))
+        except OSError:
+            pass
+        self.reply(200, b'{"ok":true}', "application/json")
+
+    def do_POST(self):
+        data = self.body()
+        if self.path == "/engine":
+            if not self.authed():
+                return
+            try:
+                which = (json.loads(data or b"{}") or {}).get("engine")
+            except ValueError:
+                which = None
+            if which not in MODEL_BACKENDS:
+                return self.reply(400, b'{"error":"engine must be censored or regular"}', "application/json")
+            threading.Thread(target=lambda: switch_engine(which), daemon=True).start()
+            return self.reply(200, b'{"ok":true}', "application/json")
+        if self.path in ("/start", "/stop"):
+            if not self.authed():
+                return
+            try:
+                part = (json.loads(data or b"{}") or {}).get("part")
+            except ValueError:
+                part = None
+            if part in ("speech", "voice"):
+                fn = (lambda: start_part(part)) if self.path == "/start" else (lambda: stop_part(part))
+            else:
+                fn = start_package if self.path == "/start" else stop_package
+            threading.Thread(target=fn, daemon=True).start()
+            return self.reply(200, b'{"ok":true}', "application/json")
+        if self.path == "/tts-stream":
+            if not self.authed():
+                return
+            try:
+                j = json.loads(data or b"{}")
+            except ValueError:
+                return self.reply(400, b'{"error":"bad json"}', "application/json")
+            return self.stream_speech(speakable(str(j.get("text") or "")), str(j.get("voice") or "paul"))
+        if self.path in ("/tts", "/v1/audio/speech"):
+            if not self.authed():
+                return
+            try:
+                j = json.loads(data or b"{}")
+            except ValueError:
+                return self.reply(400, b'{"error":"bad json"}', "application/json")
+            return self.reply(200, synth(str(j.get("text") or j.get("input") or ""), str(j.get("voice") or "")), "audio/wav")
+        if self.path == "/stt":
+            if not self.authed():
+                return
+            try:
+                return self.reply(200, transcribe(data), "application/json")
+            except OSError as e:
+                return self.reply(502, json.dumps({"error": "speech recognizer not reachable: %s" % e}).encode(), "application/json")
+        if self.path.startswith("/v1/"):
+            if not self.authed():
+                return
+            if self.path.startswith("/v1/chat/completions"):
+                try:
+                    req = json.loads(data or b"{}")
+                except ValueError:
+                    req = None
+                if isinstance(req, dict) and not req.get("tools"):
+                    return self.chat(req)
+            return self.proxy(data)
+        self.reply(404, b"not found", "text/plain")
+
+    # chat with our system prompt and tools; tool calls are run here
+    def chat(self, req: dict):
+        msgs = list(req.get("messages") or [])
+        sp = system_prompt()
+        if sp and not any(m.get("role") == "system" for m in msgs):
+            msgs.insert(0, {"role": "system", "content": sp})
+        stream = bool(req.get("stream"))
+        started = False
+
+        def sse(obj):
+            nonlocal started
+            if not started:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                started = True
+            self.wfile.write(b"data: " + (obj if isinstance(obj, bytes) else json.dumps(obj).encode()) + b"\n\n")
+            self.wfile.flush()
+
+        seen = set()
+        try:
+            LAST = 2                                     # two rounds of lookups at most, then answer
+            for rnd in range(LAST + 1):
+                tools_on = bool(TOOLS) and rnd < LAST
+                if rnd == LAST and any(m.get("role") == "tool" for m in msgs):
+                    msgs.append({"role": "user", "content": "Answer my question now from the results above, briefly. Do not call any tools."})
+                body = dict(req, messages=msgs, stream=stream)
+                if tools_on:
+                    body["tools"] = TOOLS
+                try:
+                    conn, r = upstream(body)
+                except OSError as e:
+                    return self.reply(502, json.dumps({"error": "model server not reachable: %s" % e}).encode(), "application/json")
+                if r.status != 200:
+                    err = r.read()
+                    conn.close()
+                    return self.reply(r.status, err, "application/json")
+                content, calls, sent_any = "", {}, False
+                if stream:
+                    buf = b""
+                    while True:
+                        chunk = r.read1(8192)
+                        if not chunk:
+                            break
+                        buf += chunk
+                        while b"\n" in buf:
+                            line, buf = buf.split(b"\n", 1)
+                            line = line.strip()
+                            if not line.startswith(b"data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if payload == b"[DONE]":
+                                continue
+                            try:
+                                d = json.loads(payload)["choices"][0].get("delta") or {}
+                            except (ValueError, KeyError, IndexError):
+                                continue
+                            for tc in d.get("tool_calls") or []:
+                                c = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": ""})
+                                c["id"] = tc.get("id") or c["id"]
+                                fn = tc.get("function") or {}
+                                c["name"] += fn.get("name") or ""
+                                c["args"] += fn.get("arguments") or ""
+                            if d.get("content"):
+                                content += d["content"]
+                                held = content.lstrip()
+                                if held.startswith("<tool_call>"[:len(held)]) or held.startswith("<tool_call>"):
+                                    continue          # may be a tool call written as text; decide at the end
+                                if not sent_any and content != d["content"]:
+                                    sse({"choices": [{"index": 0, "delta": {"content": content}}]})   # release held text
+                                else:
+                                    sse(payload)
+                                sent_any = True
+                    conn.close()
+                    if not calls and not sent_any and content.strip():
+                        calls = calls_in_text(content) if tools_on else {}
+                        if calls:
+                            content = ""
+                        elif "<tool_call>" in content:     # a call with no tools allowed: say so plainly
+                            sse({"choices": [{"index": 0, "delta": {"content": "I couldn't settle that from the search results."}}]})
+                        else:                              # it was just text after all
+                            sse({"choices": [{"index": 0, "delta": {"content": content}}]})
+                else:
+                    j = json.loads(r.read())
+                    conn.close()
+                    m = j["choices"][0]["message"]
+                    content = m.get("content") or ""
+                    for i, tc in enumerate(m.get("tool_calls") or []):
+                        calls[i] = {"id": tc.get("id", ""), "name": tc["function"]["name"], "args": tc["function"].get("arguments", "")}
+                    if not calls and "<tool_call>" in content and tools_on:
+                        calls = calls_in_text(content)
+                        content = "" if calls else content
+                    if not calls:
+                        return self.reply(200, json.dumps(j).encode(), "application/json")
+                if not calls:
+                    break
+                if rnd == LAST:
+                    break
+                tcs = [{"id": c["id"] or "call_%d" % i, "type": "function",
+                        "function": {"name": c["name"], "arguments": c["args"]}} for i, c in sorted(calls.items())]
+                msgs.append({"role": "assistant", "content": content, "tool_calls": tcs})
+                for tc in tcs:
+                    name, args = tc["function"]["name"], tc["function"]["arguments"] or "{}"
+                    try:
+                        what = json.loads(args)
+                    except ValueError:
+                        what = {}
+                    sig = name + json.dumps(what, sort_keys=True)
+                    if sig in seen:
+                        result = "You already made this exact call. Do not repeat it. Answer now from what you have."
+                    else:
+                        seen.add(sig)
+                        if stream:
+                            label = " ".join(str(v) for v in what.values())
+                            if name == "web_fetch":
+                                label = re.sub(r"^https?://(www\.)?", "", label).split("/")[0]
+                            sse({"gw_status": "%s: %s" % (name.replace("web_", ""), label[:60])})
+                        result = run_tool(name, args)
+                    msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+            if stream:
+                sse(b"[DONE]")
+        except OSError:
+            pass
+
+    def stream_speech(self, text: str, voice: str = "paul"):
+        """Raw 16-bit PCM as the voice makes it, so playback starts before the whole piece is done."""
+        if not text:
+            self.send_response(200)
+            self.send_header("X-Sample-Rate", "24000")
+            self.send_header("Content-Type", "audio/L16")
+            self.end_headers()
+            return
+        try:
+            conn = http.client.HTTPConnection(*POCKET, timeout=120)
+            conn.request("POST", "/tts/stream", body=json.dumps({"text": text, "voice": voice}), headers={"Content-Type": "application/json"})
+            r = conn.getresponse()
+            if r.status != 200:
+                raise OSError("voice status %d" % r.status)
+        except OSError:
+            wav = synth(text, voice)                           # fallback: whole piece at once
+            rate = int.from_bytes(wav[24:28], "little") if len(wav) > 44 else 24000
+            self.send_response(200)
+            self.send_header("X-Sample-Rate", str(rate))
+            self.send_header("Content-Type", "audio/L16")
+            self.end_headers()
+            self.wfile.write(wav[44:])
+            return
+        self.send_response(200)
+        self.send_header("X-Sample-Rate", r.getheader("X-Sample-Rate", "24000"))
+        self.send_header("Content-Type", "audio/L16")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            while True:
+                chunk = r.read1(16384)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def proxy(self, data: bytes):
+        conn = http.client.HTTPConnection(*UPSTREAM, timeout=600)
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != "authorization"}
+        if data:
+            headers["Content-Length"] = str(len(data))
+        try:
+            conn.request(self.command, self.path, body=data or None, headers=headers)
+            r = conn.getresponse()
+        except OSError as e:
+            return self.reply(502, json.dumps({"error": "model server not reachable: %s" % e}).encode(), "application/json")
+        self.send_response(r.status)
+        for k, v in r.getheaders():
+            if k.lower() not in HOP:
+                self.send_header(k, v)
+        self.end_headers()
+        try:
+            while True:
+                chunk = r.read1(8192)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    unthrottle([os.getpid()])
+    if part_up("model"):
+        threading.Thread(target=warm, daemon=True).start()
+    # Home network (LAN): https on port 9443 with a self-signed certificate, so the microphone works there too.
+    cert, keyf = os.path.join(HERE, "web", "lan-cert.pem"), os.path.join(HERE, "web", "lan-key.pem")
+    if os.path.exists(cert) and os.path.exists(keyf):
+        import ssl
+        lan = ThreadingHTTPServer(("0.0.0.0", 9443), Handler)
+        lan.daemon_threads = True
+        sc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        sc.load_cert_chain(cert, keyf)
+        lan.socket = sc.wrap_socket(lan.socket, server_side=True, do_handshake_on_connect=False)
+        threading.Thread(target=lan.serve_forever, daemon=True).start()
+        print("home network https on port 9443", flush=True)
+    # Optional: also answer on a fixed LAN IP (port 443) with the Tailscale-issued cert for GW_TS_HOST,
+    # so one URL works on both the home network and the tailnet. Set GW_TS_HOST and GW_LAN_IP to enable.
+    tsc, tsk = os.path.join(HERE, "web", "ts-cert.pem"), os.path.join(HERE, "web", "ts-key.pem")
+
+    def renew_ts_cert():
+        subprocess.run([r"C:\Program Files\Tailscale\tailscale.exe", "cert", "--cert-file", tsc, "--key-file", tsk,
+                        TS_HOST], capture_output=True, timeout=120,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        if TS_HOST:
+            renew_ts_cert()
+    except Exception as e:
+        sys.stderr.write("tailscale cert: %s\n" % e)
+    if TS_HOST and LAN_IP and os.path.exists(tsc) and os.path.exists(tsk):
+        import ssl
+        import time as _t
+        tsctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tsctx.load_cert_chain(tsc, tsk)
+        try:
+            home = ThreadingHTTPServer((LAN_IP, 443), Handler)
+            home.daemon_threads = True
+            home.socket = tsctx.wrap_socket(home.socket, server_side=True, do_handshake_on_connect=False)
+            threading.Thread(target=home.serve_forever, daemon=True).start()
+            print("home network https on %s:443 as %s" % (LAN_IP, TS_HOST), flush=True)
+
+            def keep_fresh():                     # Tailscale certificates last 90 days; check daily
+                while True:
+                    _t.sleep(86400)
+                    try:
+                        renew_ts_cert()
+                        tsctx.load_cert_chain(tsc, tsk)
+                    except Exception as e:
+                        sys.stderr.write("cert renew: %s\n" % e)
+            threading.Thread(target=keep_fresh, daemon=True).start()
+        except OSError as e:
+            sys.stderr.write("home https on 443 not started: %s\n" % e)
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    srv.daemon_threads = True
+    print("gateway on port %d, tools: %s" % (PORT, ", ".join(TOOL_FUNCS) or "none"), flush=True)
+    srv.serve_forever()

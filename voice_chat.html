@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#131312">
+<title>Qwen4</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg:#131312; --paper:#1b1b19; --fg:#eceae5; --soft:#aaa69e; --dim:#77746d;
+    --line:#2a2926; --tint:#252421; --ink:#eceae5; --acc:#d9a441; --rec:#d24a33;
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16.5px/1.45 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing:antialiased; }
+  body { display:flex; flex-direction:column; }
+  button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
+  svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; display:block; }
+
+  header { display:flex; align-items:center; height:56px; padding:0 8px; flex:none; background:var(--bg); }
+  header h1 { font-size:15px; font-weight:500; margin:0 auto 0 4px; min-width:0; color:var(--soft);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; letter-spacing:.005em; }
+  .ib { width:40px; height:40px; display:grid; place-items:center; color:var(--soft); }
+  .ib:active, .ib[aria-expanded="true"] { color:var(--fg); }
+
+  #drawer { position:fixed; inset:0 auto 0 0; width:min(84vw, 320px); background:var(--paper); border-right:1px solid var(--line);
+    transform:translateX(-101%); transition:transform .2s cubic-bezier(.2,.7,.2,1); z-index:20; display:flex; flex-direction:column; }
+  #drawer.open { transform:none; }
+  #scrim { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:19; display:none; }
+  #scrim.open { display:block; }
+  .dh { display:flex; align-items:center; height:56px; padding:0 8px 0 20px; font-weight:600; font-size:15px; flex:none; }
+  .dh span { margin-right:auto; }
+  #list { overflow-y:auto; flex:1; padding:4px 0 16px; }
+  .ci { display:flex; align-items:center; }
+  .ci > button:first-child { flex:1; min-width:0; text-align:left; padding:9px 4px 9px 20px; }
+  .ci b { display:block; font-weight:400; font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ci small { color:var(--dim); font-size:12.5px; }
+  .ci.cur { background:var(--tint); }
+  .ci .del { width:40px; height:40px; display:grid; place-items:center; color:var(--dim); visibility:visible; }
+  .ci:hover .del, .ci.cur .del { visibility:visible; }
+  .ci .del svg { width:15px; height:15px; }
+  .none { color:var(--dim); font-size:14px; padding:10px 20px; }
+
+  #panel { display:none; padding:4px 20px 8px; background:var(--paper); border-top:1px solid var(--line); border-bottom:1px solid var(--line); flex:none; }
+  #panel.open { display:block; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:52px; font-size:15px; }
+  .row + .row { border-top:1px solid var(--line); }
+  .row small { display:block; color:var(--dim); font-size:12.5px; line-height:1.35; }
+  .row select { font:inherit; font-size:15px; color:var(--fg); background:var(--paper); border:1px solid var(--line); padding:6px 8px; border-radius:4px; }
+  .vpick { display:flex; align-items:center; gap:8px; }
+  .prev { font-size:14px; color:var(--fg); border:1px solid var(--line); padding:6px 12px; border-radius:4px; background:var(--paper); }
+  .prev:active { background:var(--tint); }
+  .prev:disabled { color:var(--dim); }
+  .sw { appearance:none; -webkit-appearance:none; width:38px; height:22px; margin:0; border-radius:11px; background:#3a3935; position:relative; cursor:pointer; flex:none; transition:background .15s; }
+  .sw::after { content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#eceae5; transition:transform .15s; }
+  .sw:checked { background:var(--acc); }
+  .sw:checked::after { transform:translateX(16px); }
+
+  #log { flex:1; overflow-y:auto; padding:12px 20px 8px; }
+  #log > * { max-width:680px; margin-left:auto; margin-right:auto; }
+  #log:empty { background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Ccircle cx='246' cy='240' r='138' fill='none' stroke='%232c2b28' stroke-width='40'/%3E%3Cpath d='M292 330 L404 372' stroke='%232c2b28' stroke-width='38'/%3E%3C/svg%3E") center 42% / 72px no-repeat; }
+  .m { margin:0 0 14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .a strong { font-weight:600; }
+  .a code { font:14px/1.4 ui-monospace, Consolas, monospace; background:var(--tint); padding:1px 4px; border-radius:3px; }
+  .a pre { font:13.5px/1.4 ui-monospace, Consolas, monospace; background:var(--paper); border:1px solid var(--line); padding:10px 12px; border-radius:6px; overflow-x:auto; margin:6px 0; white-space:pre; }
+  .u { width:fit-content; max-width:82%; margin-right:0 !important; background:var(--tint); padding:7px 13px; border-radius:14px 14px 4px 14px; color:var(--fg); }
+  .a { color:var(--fg); }
+  .acts { display:flex; gap:2px; margin-top:-10px !important; margin-bottom:14px !important; }
+  .acts .act:first-child { margin-left:-8px; }
+  .act { width:32px; height:32px; display:grid; place-items:center; color:var(--dim); border-radius:6px; }
+  .act svg { width:17px; height:17px; }
+  .act:hover, .act:active { color:var(--fg); background:var(--tint); }
+  .act:disabled { opacity:.6; }
+  .st { color:var(--dim); font-size:13px; margin:0 0 6px; }
+  .st::before { content:""; display:inline-block; width:5px; height:5px; border-radius:50%; background:var(--acc); margin:0 8px 2px 0; vertical-align:middle; }
+  .err { color:var(--rec); font-size:14.5px; }
+
+  #status { height:22px; padding:0 20px; font-size:12.5px; color:var(--dim); flex:none; overflow:hidden; white-space:nowrap; text-align:center; }
+  #status.rec { color:var(--rec); }
+  form { padding:2px 12px calc(12px + env(safe-area-inset-bottom)); flex:none; }
+  .bar { display:flex; align-items:flex-end; gap:4px; max-width:704px; margin:0 auto; background:var(--paper); border:1px solid var(--line); border-radius:22px; padding:5px; }
+  .bar:focus-within { border-color:#3d3c38; }
+  textarea { flex:1; resize:none; min-height:40px; max-height:35vh; background:none; color:var(--fg); border:0; padding:9px 6px; font:inherit; outline:none; }
+  textarea::placeholder { color:var(--dim); }
+  .big { width:40px; height:40px; display:grid; place-items:center; flex:none; border-radius:50%; }
+  #mic { color:var(--soft); }
+  #mic[data-state="rec"] { background:var(--rec); color:#fff; }
+  #mic[data-state="stt"] { color:var(--dim); }
+  #mic[data-state="speak"] { color:var(--fg); }
+  #go { background:var(--ink); color:#131312; }
+  #go.busy { background:var(--tint); color:var(--fg); }
+  .when-busy, #go.busy .when-idle, #mic .i-stop, #mic[data-state="speak"] .i-mic { display:none; }
+  #go.busy .when-busy, #mic[data-state="speak"] .i-stop { display:block; }
+  .tabs { display:flex; gap:4px; margin:2px 0 6px; }
+  .tabs .tab { flex:1; padding:9px 4px; font-size:14px; color:var(--dim); border:0; border-bottom:2px solid transparent; background:none; }
+  .tabs .tab[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--acc); }
+  body.no-voice .act.aud { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <button class="ib" id="menu" type="button" aria-label="Chats">
+    <svg viewBox="0 0 24 24"><path d="M4 8h16M4 16h10"/></svg>
+  </button>
+  <h1 id="title">New chat</h1>
+  <button class="ib" id="new" type="button" aria-label="New chat">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <button class="ib" id="gear" type="button" aria-label="Settings" aria-expanded="false">
+    <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><path d="M14 4.5v5M8 14.5v5"/></svg>
+  </button>
+</header>
+<div id="scrim"></div>
+<nav id="drawer">
+  <div class="dh"><span>Chats</span>
+    <button class="ib" id="new2" type="button" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  </div>
+  <div id="list"></div>
+</nav>
+<div id="panel">
+  <div class="tabs">
+    <button type="button" class="tab" id="tab-b-chat" aria-selected="true">Chat</button>
+    <button type="button" class="tab" id="tab-b-sys" aria-selected="false">System</button>
+  </div>
+  <div id="tab-chat">
+    <div class="row" id="row-speak"><label for="voice">Speak replies</label><input class="sw" type="checkbox" id="voice"></div>
+    <div class="row" id="row-voice"><label for="vsel">Voice</label>
+      <span class="vpick"><button type="button" id="vprev" class="prev">Preview</button>
+      <select id="vsel">
+        <option value="paul">Paul</option><option value="talia">Talia</option><option value="jon">Jon</option>
+      </select></span></div>
+    <div class="row"><label for="think">Thinking<small>Reasons first: more accurate, but slower. Off is fastest.</small></label><input class="sw" type="checkbox" id="think"></div>
+    <div class="row"><label for="usectx">Use chat history<small>Off answers only the latest question.</small></label><input class="sw" type="checkbox" id="usectx"></div>
+    <div class="row" id="row-hands"><label for="hands">Hands-free<small>Keeps the mic open. Talk to interrupt.</small></label><input class="sw" type="checkbox" id="hands"></div>
+  </div>
+  <div id="tab-system" hidden>
+    <div class="row"><label for="engsel">Engine<small id="engst">—</small></label>
+      <select id="engsel"><option value="censored">Censored</option><option value="regular">Regular</option></select></div>
+    <div class="row"><label>Model<small id="modelst">—</small></label></div>
+    <div class="row"><label for="voicebtn">Voice service<small>Text to speech. Off by default to save compute.</small></label><button type="button" id="voicebtn" class="prev">Start</button></div>
+    <div class="row"><label for="speechbtn">Speech service<small>Microphone transcription.</small></label><button type="button" id="speechbtn" class="prev">Start</button></div>
+    <div class="row"><label>AI package<small id="pkgst">Checking</small></label><button type="button" id="pkgbtn" class="prev">Shut down</button></div>
+  </div>
+</div>
+<div id="log"></div>
+<div id="status"></div>
+<form id="f">
+  <div class="bar">
+    <button class="big" id="mic" type="button" aria-label="Talk">
+      <svg class="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      <svg class="i-stop" viewBox="0 0 24 24"><rect x="7.5" y="7.5" width="9" height="9" rx="1" fill="currentColor" stroke="none"/></svg>
+    </button>
+    <textarea id="q" rows="1" placeholder="Ask anything"></textarea>
+    <button class="big" id="go" aria-label="Send">
+      <svg class="when-idle" viewBox="0 0 24 24"><path d="M12 18V6M7 11l5-5 5 5"/></svg>
+      <svg class="when-busy" viewBox="0 0 24 24"><rect x="7.5" y="7.5" width="9" height="9" rx="1" fill="currentColor" stroke="none"/></svg>
+    </button>
+  </div>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+const log = $('log'), q = $('q'), go = $('go'), voice = $('voice');
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+};
+let key = store.get('gw.key', '');
+const hk = new URLSearchParams(location.hash.slice(1)).get('key');
+if (hk) { key = hk.trim(); store.set('gw.key', key); window.history.replaceState(null, '', location.pathname); }
+let history = [];
+let busy = null;
+const usectx = $('usectx');
+usectx.checked = store.get('gw.ctx', '1') === '1';
+usectx.onchange = () => store.set('gw.ctx', usectx.checked ? '1' : '0');
+
+// ---- saved chats (stored on the PC by the gateway)
+let chat = null;
+const api = (path, opt = {}) => fetch(path, { ...opt, headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json', ...(opt.headers || {}) } });
+function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+function fresh() { chat = { id: newId(), title: '', created: Date.now(), updated: Date.now(), messages: [] }; history = chat.messages; render(); }
+async function save(c = chat) {
+  if (!c || !c.messages.length) return;
+  c.updated = Date.now();
+  if (!c.title) c.title = c.messages[0].content.replace(/\s+/g, ' ').slice(0, 60);
+  if (c === chat) { store.set('gw.chat', c.id); $('title').textContent = c.title; }
+  try { await api('/chats/' + c.id, { method: 'PUT', body: JSON.stringify(c) }); } catch {}
+}
+async function openChat(id) {
+  try {
+    const r = await api('/chats/' + id);
+    if (!r.ok) return fresh();
+    chat = await r.json(); history = chat.messages; store.set('gw.chat', chat.id); render();
+  } catch { fresh(); }
+}
+function render() {
+  log.innerHTML = '';
+  $('title').textContent = chat.title || 'New chat';
+  for (const m of chat.messages) {
+    const el = add(m.role === 'user' ? 'u' : 'a', m.content);
+    if (m.role === 'assistant') sayButton(el, m.content);
+  }
+}
+function ago(t) {
+  const d = new Date(t), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+async function showList() {
+  const list = $('list');
+  list.innerHTML = '';
+  let items = [];
+  try { items = await (await api('/chats')).json(); } catch {}
+  if (!items.length) { list.innerHTML = '<div class="none">No saved chats yet.</div>'; return; }
+  for (const c of items) {
+    const row = document.createElement('div');
+    row.className = 'ci' + (chat && c.id === chat.id ? ' cur' : '');
+    const open = document.createElement('button');
+    open.type = 'button';
+    const b = document.createElement('b'); b.textContent = c.title || 'Untitled';
+    const sm = document.createElement('small'); sm.textContent = ago(c.updated);
+    open.append(b, sm);
+    open.onclick = async () => { interrupt(); closeDrawer(); await openChat(c.id); };
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'del'; del.setAttribute('aria-label', 'Delete chat');
+    del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    del.onclick = async () => {
+      if (!confirm('Delete "' + (c.title || 'Untitled') + '"?')) return;
+      await api('/chats/' + c.id, { method: 'DELETE' });
+      if (chat && chat.id === c.id) fresh();
+      showList();
+    };
+    row.append(open, del);
+    list.appendChild(row);
+  }
+}
+const drawer = $('drawer'), scrim = $('scrim');
+function closeDrawer() { drawer.classList.remove('open'); scrim.classList.remove('open'); }
+$('menu').onclick = () => { drawer.classList.add('open'); scrim.classList.add('open'); showList(); };
+scrim.onclick = closeDrawer;
+voice.checked = store.get('gw.voice', '0') === '1';
+const vsel = $('vsel');
+vsel.value = store.get('gw.vname', 'paul');
+if (!vsel.value) vsel.value = 'paul';
+vsel.onchange = () => store.set('gw.vname', vsel.value);
+$('vprev').onclick = () => {
+  unlock(); interrupt();
+  const name = vsel.options[vsel.selectedIndex].text;
+  speak("This is " + name + ". It's thirty six degrees and clear right now, with a dry weekend ahead.");
+};
+voice.onchange = async () => {
+  store.set('gw.voice', voice.checked ? '1' : '0');
+  if (!voice.checked) { stopAudio(); return; }
+  try { const st = await pkgStatus(); if (st && !st.parts.voice) { await api('/start', { method: 'POST', body: JSON.stringify({ part: 'voice' }) }); pollSoon(); } } catch {}
+};
+const think = $('think');
+think.checked = store.get('gw.think', '0') === '1';
+think.onchange = () => store.set('gw.think', think.checked ? '1' : '0');
+
+function askKey() {
+  const k = prompt('API key for this server:', key);
+  if (k !== null) { key = k.trim(); store.set('gw.key', key); }
+}
+if (!key) askKey();
+
+// ---- audio: one AudioContext, unlocked on the first tap, sentences played in order
+let ctx = null, outGain = null, playAt = 0, sources = [], ttsChain = Promise.resolve(), ttsGen = 0, ttsPending = 0;
+function unlock() {
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    // replies play through a 2x gain with a limiter so loud words do not clip
+    outGain = ctx.createGain(); outGain.gain.value = 2.0;
+    const lim = ctx.createDynamicsCompressor();
+    lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.1;
+    outGain.connect(lim); lim.connect(ctx.destination);
+  }
+  if (ctx.state === 'suspended') ctx.resume();
+}
+function stopAudio() {
+  ttsGen++;
+  sources.forEach(s => { try { s.stop(); } catch {} });
+  sources = []; playAt = 0; ttsChain = Promise.resolve(); ttsPending = 0;
+}
+function clean(t) {
+  return t.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/```[\s\S]*?```/g, ' code block. ')
+          .replace(/[*_#>`~|]/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
+}
+function speak(text, sink) {
+  text = clean(text);
+  if (!text || !ctx) return;
+  const gen = ttsGen;
+  const idx = sink ? sink.n++ : -1;
+  ttsPending++;
+  // the request starts now; the voice on the PC streams audio back as it makes it
+  const resp = fetch('/tts-stream', { method:'POST', headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer ' + key },
+                                      body: JSON.stringify({ text, voice: vsel.value }) }).catch(() => null);
+  const gap = /[.!?]["')\]]*\s*$/.test(text) ? 0.22 : /[,;:]\s*$/.test(text) ? 0.08 : 0.04;
+  ttsChain = ttsChain.then(async () => {
+    const kept = [];
+    try {
+      const r = await resp;
+      if (!r || !r.ok || gen !== ttsGen) return;
+      const rate = +r.headers.get('X-Sample-Rate') || 24000;
+      const rd = r.body.getReader();
+      let carry = null, first = true;
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        if (gen !== ttsGen) { try { rd.cancel(); } catch {} return; }
+        let bytes = value;
+        if (carry) { const t = new Uint8Array(carry.length + value.length); t.set(carry); t.set(value, carry.length); bytes = t; carry = null; }
+        const even = bytes.length - (bytes.length % 2);
+        if (even < bytes.length) carry = bytes.slice(even);
+        if (!even) continue;
+        const pcm = new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + even));
+        kept.push(new Uint8Array(pcm.buffer));
+        const f = new Float32Array(pcm.length);
+        for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768;
+        const ab = ctx.createBuffer(1, f.length, rate);
+        ab.copyToChannel(f, 0);
+        const src = ctx.createBufferSource();
+        src.buffer = ab; src.connect(outGain);
+        // a little headroom when a piece starts from silence, so later chunks arrive in time
+        playAt = Math.max(playAt, ctx.currentTime + (first ? 0.12 : 0.03));
+        first = false;
+        src.start(playAt); playAt += ab.duration;
+        sources.push(src);
+      }
+      playAt += gap;                                  // a natural breath after each piece
+      if (sink && kept.length) {
+        let n = 0; kept.forEach(k => n += k.length);
+        const all = new Uint8Array(n); let o = 0; kept.forEach(k => { all.set(k, o); o += k.length; });
+        sink.parts[idx] = { pcm: all, rate, gap };   // kept for a quick download later
+      }
+    } catch {} finally { if (gen === ttsGen && ttsPending > 0) ttsPending--; }
+  });
+}
+
+// The spoken audio of the 3 most recent replies stays in memory, so downloading one is instant.
+// Older replies are spoken again by the PC when downloaded.
+const audioCache = new Map();
+function rememberAudio(text, take) {
+  audioCache.delete(text); audioCache.set(text, take);
+  while (audioCache.size > 3) audioCache.delete(audioCache.keys().next().value);
+}
+function cachedWav(text) {
+  const c = audioCache.get(text);
+  if (!c || c.voice !== vsel.value || !c.total || c.parts.length !== c.total || !c.parts.every(Boolean)) return null;
+  let rate = 24000, pcm = [], len = 0;
+  for (const part of c.parts) {
+    rate = part.rate;
+    pcm.push(part.pcm);
+    pcm.push(new Uint8Array(Math.round(rate * part.gap) * 2));   // the pause after the piece
+  }
+  pcm.forEach(p => len += p.byteLength);
+  const out = new Uint8Array(44 + len), h = new DataView(out.buffer);
+  const w = (i, str) => { for (let k = 0; k < 4; k++) out[i + k] = str.charCodeAt(k); };
+  w(0, 'RIFF'); h.setUint32(4, 36 + len, true); w(8, 'WAVE'); w(12, 'fmt ');
+  h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+  h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true);
+  w(36, 'data'); h.setUint32(40, len, true);
+  let o = 44; pcm.forEach(p => { out.set(p, o); o += p.byteLength; });
+  return new Blob([out], { type: 'audio/wav' });
+}
+
+// light markdown for replies: code blocks, inline code, bold, italics, bullets
+function md(t) {
+  const esc = x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return t.split(/(```[\s\S]*?(?:```|$))/).map((part, i) => {
+    if (i % 2) return '<pre>' + esc(part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '')) + '</pre>';
+    return esc(part)
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>')
+      .replace(/^#{1,6}\s+(.*)$/gm, '<strong>$1</strong>')
+      .replace(/^\s*[-*]\s+/gm, '\u2022 ');
+  }).join('');
+}
+function add(cls, text) {
+  const d = document.createElement('div');
+  d.className = 'm ' + cls;
+  if (cls === 'a') d.innerHTML = md(text); else d.textContent = text;
+  log.appendChild(d); log.scrollTop = log.scrollHeight;
+  return d;
+}
+// actions under each reply: play, copy text, download the spoken reply
+const ICONS = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V5.5a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></svg>',
+  done: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  save: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></svg>',
+  wait: '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/></svg>'
+};
+function sayButton(el, text) {
+  const row = document.createElement('div');
+  row.className = 'acts';
+  const mk = (icon, label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'act'; b.innerHTML = ICONS[icon]; b.setAttribute('aria-label', label); b.title = label;
+    b.onclick = () => fn(b); row.appendChild(b); return b;
+  };
+  mk('play', 'Play', () => { unlock(); stopAudio(); splitSentences(text).forEach(speak); });
+  mk('copy', 'Copy text', async b => {
+    try { await navigator.clipboard.writeText(text); }
+    catch { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
+    b.innerHTML = ICONS.done; setTimeout(() => { b.innerHTML = ICONS.copy; }, 1400);
+  });
+  mk('save', 'Download audio', async b => {
+    b.innerHTML = ICONS.wait; b.disabled = true;
+    try {
+      let blob = cachedWav(text);
+      if (!blob) {
+        const r = await api('/tts', { method: 'POST', body: JSON.stringify({ text, voice: vsel.value }) });
+        if (!r.ok) throw new Error(r.status);
+        blob = await r.blob();
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = (chat && chat.title ? chat.title : 'reply').replace(/[^\w\s-]/g, '').trim().slice(0, 40) + '.wav';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { add('err', 'Could not make the audio: ' + e.message); }
+    finally { b.innerHTML = ICONS.save; b.disabled = false; }
+  });
+  [0, 2].forEach(i => row.children[i] && row.children[i].classList.add('aud'));
+  el.after(row);
+}
+function splitSentences(t) {
+  return (t.match(/[^.!?\n]+(?:[.!?]+["')\]]*|\n+|$)/g) || []).map(s => s.trim()).filter(Boolean);
+}
+
+function startNew() { if (busy) busy.abort(); stopAudio(); closeDrawer(); fresh(); q.focus(); }
+$('new').onclick = startNew; $('new2').onclick = startNew;
+q.addEventListener('input', () => { q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; });
+q.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(pointer:coarse)').matches) { e.preventDefault(); $('f').requestSubmit(); } });
+
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  unlock(); claim();
+  if (hands.checked && !mon) startMonitor();
+  if (busy) { busy.abort(); stopAudio(); return; }
+  const text = q.value.trim();
+  if (!text) return;
+  q.value = ''; q.style.height = 'auto';
+  stopAudio();
+  add('u', text);
+  if (!chat) fresh();
+  const conv = chat, hist = conv.messages;   // a reply always lands in the chat it was asked in
+  hist.push({ role:'user', content:text });
+  const el = add('a', '');
+  let full = '', pending = '', said = 0;
+  const take = { voice: vsel.value, parts: [], n: 0, total: 0 };
+  busy = new AbortController();
+  go.classList.add('busy');
+  try {
+    const r = await fetch('/v1/chat/completions', {
+      method:'POST', signal: busy.signal,
+      headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer ' + key },
+      body: JSON.stringify({ model:'qwen4-35b-a3b', stream:true,
+        chat_template_kwargs: think.checked ? { enable_thinking:true, reasoning_effort:'high' } : { enable_thinking:false, reasoning_effort:'off' },
+        messages: usectx.checked ? hist.slice(-40) : [hist[hist.length - 1]] })
+    });
+    if (r.status === 401) { el.className = 'm err'; el.textContent = 'The key was refused.'; hist.pop(); askKey(); return; }
+    if (!r.ok) throw new Error('server said ' + r.status + ': ' + (await r.text()).slice(0, 300));
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      buf += dec.decode(value, { stream:true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') continue;
+        let piece = '', obj = null;
+        try { obj = JSON.parse(payload); piece = obj.choices?.[0]?.delta?.content || ''; } catch {}
+        if (obj && obj.gw_status) {
+          const st = document.createElement('div'); st.className = 'st'; st.textContent = obj.gw_status;
+          el.before(st); log.scrollTop = log.scrollHeight; continue;
+        }
+        if (!piece) continue;
+        full += piece; pending += piece;
+        el.innerHTML = md(full); log.scrollTop = log.scrollHeight;
+        if (voice.checked) {
+          // the first piece ends at the first comma so speech starts sooner; later pieces end at sentences
+          const m = (!said && pending.match(/^[\s\S]{14,}?[,;:]\s/))
+                 || pending.match(/^[\s\S]*[.!?:;]["')\]]*\s|^[\s\S]*\n/);
+          const inCode = (full.split('```').length - 1) % 2 === 1;
+          if (m && m[0].trim().length > 1 && !inCode) {
+            speak(m[0], take); said++; pending = pending.slice(m[0].length);
+          }
+        }
+      }
+    }
+    if (voice.checked && pending.trim()) speak(pending, take);
+    if (voice.checked) { take.total = take.n; rememberAudio(full, take); }
+    hist.push({ role:'assistant', content: full });
+    sayButton(el, full);
+    save(conv);
+  } catch (err) {
+    if (err.name !== 'AbortError') { el.className = 'm err'; el.textContent = String(err.message || err); hist.pop(); }
+    else if (full) { hist.push({ role:'assistant', content: full }); sayButton(el, full); save(conv); }
+  } finally {
+    busy = null; go.classList.remove('busy');
+  }
+};
+
+// ---- speech input: one open microphone, whisper.cpp through /stt.
+// While the assistant is talking or writing, speech from you interrupts it.
+const mic = $('mic'), hands = $('hands');
+hands.checked = store.get('gw.hands', '0') === '1';
+let echo = 0.006, wasTalking = false, mon = null, mode = 'off', chunks = [], pre = [], floor = 0.006, spoke = false, quietMs = 0, loudMs = 0, recAge = 0, manual = false;
+
+function speaking() { return !!busy || ttsPending > 0 || (ctx && ctx.currentTime < playAt - 0.05); }
+function afterReply() {}
+function setMic() {
+  const talking = speaking();
+  mic.dataset.state = mode === 'rec' ? 'rec' : mode === 'stt' ? 'stt' : talking ? 'speak' : 'idle';
+  const st = $('status');
+  st.className = mode === 'rec' ? 'rec' : '';
+  st.textContent = mode === 'rec' ? 'Listening. Pause or tap to send.'
+    : mode === 'stt' ? 'Transcribing'
+    : talking ? (mon ? 'Answering. Talk to interrupt.' : 'Answering')
+    : pkgMsg ? pkgMsg
+    : mon ? 'Hands-free on' : '';
+}
+setInterval(setMic, 250);
+
+function interrupt() { if (busy) busy.abort(); stopAudio(); }
+
+async function startMonitor() {
+  if (mon) return true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { add('err', 'The microphone needs the https address of this page.'); return false; }
+  unlock();
+  let stream;
+  const aec = hands.checked;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation:aec, noiseSuppression:true, autoGainControl:true } }); }
+  catch (e) { add('err', 'Microphone blocked: ' + e.message); return false; }
+  const src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(2048, 1, 1);
+  proc.onaudioprocess = e => frame(e.inputBuffer.getChannelData(0));
+  src.connect(proc); proc.connect(ctx.destination);
+  mon = { stream, src, proc };
+  mode = 'wait';
+  return true;
+}
+function stopMonitor() {
+  if (!mon) return;
+  mon.proc.disconnect(); mon.src.disconnect(); mon.stream.getTracks().forEach(t => t.stop());
+  mon = null; mode = 'off'; pre = [];
+}
+function startRec() {
+  chunks = pre.slice(); pre = [];
+  spoke = true; quietMs = 0; recAge = 0; mode = 'rec';
+}
+function frame(d) {
+  const f = new Float32Array(d), ms = d.length / ctx.sampleRate * 1000;
+  let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+  const rms = Math.sqrt(s / d.length);
+  if (mode === 'rec') {
+    chunks.push(f); recAge += ms;
+    if (rms > Math.max(0.012, floor * 2.5)) { spoke = true; quietMs = 0; } else quietMs += ms;
+    if ((spoke && quietMs > 1000) || recAge > 60000) finish();
+    else if (!spoke && recAge > 8000) { mode = 'wait'; if (manual) stopMonitor(); }
+    return;
+  }
+  if (mode !== 'wait') return;
+  pre.push(f); while (pre.length > 14) pre.shift();          // about 0.6 s kept from before speech starts
+  const talking = speaking();
+  // While a reply plays, compare against the leftover echo level, not the room's quiet level.
+  if (talking && !wasTalking) echo = floor;
+  wasTalking = talking;
+  const thr = talking ? Math.max(0.02, echo * 2.2) : Math.max(0.015, floor * 3);
+  if (rms > thr) loudMs += ms;
+  else {
+    loudMs = 0;
+    if (talking) echo = echo * 0.9 + Math.min(rms, 0.08) * 0.1;
+    else floor = floor * 0.97 + Math.min(rms, 0.05) * 0.03;
+  }
+  if (loudMs >= (talking ? 180 : 120)) {
+    loudMs = 0;
+    if (talking) interrupt();
+    startRec();
+  }
+}
+// a short, soft two-note chime when your speech is sent for transcription
+function chime() {
+  if (!ctx) return;
+  const t = ctx.currentTime + 0.01, g = ctx.createGain();
+  g.connect(ctx.destination);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.24, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+  [[660, 0], [880, 0.09]].forEach(([f, d]) => {
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+    o.connect(g); o.start(t + d); o.stop(t + 0.34);
+  });
+}
+async function finish() {
+  mode = 'stt';
+  chime();
+  const audio = chunks; chunks = [];
+  try {
+    const r = await fetch('/stt', { method:'POST', headers:{ 'Content-Type':'audio/wav', 'Authorization':'Bearer ' + key }, body: wav16k(audio, ctx.sampleRate) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    const text = (j.text || '').trim().replace(/^(?:(?:um+|uh+|hmm+|ah+|er+|mm+)[\s.,!?]*)+$/i, '');
+    if (text) { q.value = text; $('f').requestSubmit(); }
+  } catch (e) { add('err', 'Speech recognition failed: ' + e.message); }
+  finally {
+    if (manual && !hands.checked) stopMonitor(); else if (mon) mode = 'wait';
+    manual = false;
+  }
+}
+
+function wav16k(chunks, rate) {
+  let n = 0; chunks.forEach(c => n += c.length);
+  const all = new Float32Array(n); let o = 0;
+  chunks.forEach(c => { all.set(c, o); o += c.length; });
+  const ratio = rate / 16000, len = Math.floor(n / ratio);
+  const out = new DataView(new ArrayBuffer(44 + len * 2));
+  const w = (i, str) => { for (let k = 0; k < str.length; k++) out.setUint8(i + k, str.charCodeAt(k)); };
+  w(0, 'RIFF'); out.setUint32(4, 36 + len * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, 16000, true); out.setUint32(28, 32000, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  w(36, 'data'); out.setUint32(40, len * 2, true);
+  for (let i = 0; i < len; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(n, Math.floor((i + 1) * ratio));
+    let sum = 0; for (let j = a; j < b; j++) sum += all[j];
+    const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a)));
+    out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return out.buffer;
+}
+
+hands.onchange = async () => {
+  store.set('gw.hands', hands.checked ? '1' : '0');
+  if (hands.checked) { if (!(await startMonitor())) hands.checked = false; }
+  else if (mode !== 'rec' && mode !== 'stt') stopMonitor();
+};
+mic.onclick = async () => {
+  unlock(); claim();
+  if (mode === 'rec') return finish();
+  if (mode === 'stt') return;
+  interrupt();
+  if (!mon) { manual = true; if (!(await startMonitor())) return; }
+  startRec(); spoke = false;
+};
+
+// Only the page in front listens and talks. Another open copy of this page (another tab) goes quiet.
+let bc = null;
+try { bc = new BroadcastChannel('gw-active'); bc.onmessage = () => { interrupt(); stopMonitor(); }; } catch {}
+function claim() { if (bc) bc.postMessage('active'); }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { interrupt(); if (mode !== 'stt') stopMonitor(); }
+  else { claim(); if (hands.checked && !mon) startMonitor(); }
+});
+window.addEventListener('focus', claim);
+claim();
+// ---- the AI package (model, speech recognizer, voice): start it when the page opens, shut it down on request
+let pkgMsg = '', pkgPoll = null;
+let liveEngine = null, engSwitching = null;
+const NAMES = { model: 'model', speech: 'speech recognizer', voice: 'voice' };
+async function pkgStatus() {
+  try { const r = await api('/status'); return r.ok ? await r.json() : null; } catch { return null; }
+}
+function showPkg(st) {
+  const el = $('pkgst'), b = $('pkgbtn');
+  if (!st) { if (el) el.textContent = 'Not reachable'; return; }
+  const en = st.enabled || Object.keys(st.parts);
+  const down = en.filter(k => !st.parts[k]);
+  if (st.busy === 'starting') { el.textContent = 'Starting'; pkgMsg = 'Starting the ' + (down.map(k => NAMES[k]).join(', ') || 'package'); }
+  else if (st.busy === 'stopping') { el.textContent = 'Shutting down'; pkgMsg = 'Shutting down'; }
+  else if (st.all) { el.textContent = 'Running'; pkgMsg = ''; }
+  else if (down.length >= en.length) { el.textContent = 'Off'; pkgMsg = 'AI package is off'; }
+  else { el.textContent = 'Not running: ' + down.map(k => NAMES[k]).join(', '); pkgMsg = el.textContent; }
+  b.textContent = st.all || st.busy === 'starting' ? 'Shut down' : 'Start';
+  b.disabled = !!st.busy;
+  if ($('modelst')) $('modelst').textContent = st.parts.model ? 'Running' : 'Off';
+  svc('voicebtn', st.parts.voice, st.busy);
+  svc('speechbtn', st.parts.speech, st.busy);
+  const EMAP = { censored: 'Censored', regular: 'Regular' }, eng = $('engst');
+  if (eng) {
+    if (st.model_busy === 'starting') { eng.textContent = 'Starting ' + (EMAP[engSwitching] || 'engine') + '…'; pkgMsg = 'Switching engine to ' + (EMAP[engSwitching] || '') + '…'; }
+    else if (st.engine && EMAP[st.engine]) { eng.textContent = 'Live: ' + EMAP[st.engine]; liveEngine = st.engine; engSwitching = null; const se = $('engsel'); if (se && document.activeElement !== se) se.value = st.engine; }
+    else if (st.parts.model) { eng.textContent = 'Live: other'; }
+    else { eng.textContent = 'Model off'; }
+  }
+  applyCaps(st);
+}
+function svc(btnId, up, busy) { const b = $(btnId); if (!b) return; b.textContent = up ? 'Stop' : 'Start'; b.disabled = !!busy; }
+function pollSoon() { let n = 0; const t = setInterval(async () => { showPkg(await pkgStatus()); if (++n >= 5) clearInterval(t); }, 1500); }
+function applyCaps(st) {
+  const p = st.parts || {};
+  mic.style.display = p.speech ? '' : 'none';
+  const rh = $('row-hands'); if (rh) rh.style.display = p.speech ? '' : 'none';
+  const rv = $('row-voice'); if (rv) rv.style.display = p.voice ? '' : 'none';
+  document.body.classList.toggle('no-voice', !p.voice);
+}
+function watchPkg() {
+  clearInterval(pkgPoll);
+  pkgPoll = setInterval(async () => {
+    const st = await pkgStatus(); showPkg(st);
+    if (st && !st.busy) clearInterval(pkgPoll);
+  }, 2500);
+}
+async function ensurePkg() {
+  const st = await pkgStatus(); showPkg(st);
+  if (st && !st.all && !st.busy) { await api('/start', { method: 'POST' }); showPkg({ ...st, busy: 'starting' }); }
+  if (st) watchPkg();
+}
+$('pkgbtn').onclick = async () => {
+  const st = await pkgStatus();
+  if (!st) return;
+  if (st.all || st.busy === 'starting') {
+    if (!confirm('Shut down the model, speech recognizer and voice? The page stays reachable so you can start them again.')) return;
+    interrupt(); if (mon) { hands.checked = false; store.set('gw.hands', '0'); stopMonitor(); }
+    await api('/stop', { method: 'POST' }); showPkg({ ...st, busy: 'stopping' });
+  } else {
+    await api('/start', { method: 'POST' }); showPkg({ ...st, busy: 'starting' });
+  }
+  watchPkg();
+};
+ensurePkg();
+
+const last = store.get('gw.chat', '');
+if (last) openChat(last); else fresh();
+const gear = $('gear'), panel = $('panel');
+gear.onclick = () => { const o = panel.classList.toggle('open'); gear.setAttribute('aria-expanded', o); };
+function selTab(sys) {
+  $('tab-chat').hidden = sys; $('tab-system').hidden = !sys;
+  $('tab-b-chat').setAttribute('aria-selected', !sys);
+  $('tab-b-sys').setAttribute('aria-selected', sys);
+  if (sys) pkgStatus().then(showPkg);
+}
+$('tab-b-chat').onclick = () => selTab(false);
+$('tab-b-sys').onclick = () => selTab(true);
+$('voicebtn').onclick = async () => { const st = await pkgStatus(); if (!st) return; await api('/' + (st.parts.voice ? 'stop' : 'start'), { method: 'POST', body: JSON.stringify({ part: 'voice' }) }); pollSoon(); };
+$('speechbtn').onclick = async () => { const st = await pkgStatus(); if (!st) return; await api('/' + (st.parts.speech ? 'stop' : 'start'), { method: 'POST', body: JSON.stringify({ part: 'speech' }) }); pollSoon(); };
+const engsel = $('engsel');
+function watchEngine() { clearInterval(pkgPoll); pkgPoll = setInterval(async () => { const st = await pkgStatus(); showPkg(st); if (st && !st.model_busy && !st.busy) clearInterval(pkgPoll); }, 2500); }
+engsel.onchange = async () => {
+  const which = engsel.value;
+  if (which === liveEngine) return;
+  if (!confirm('Switch engine to ' + (which === 'regular' ? 'Regular' : 'Censored') + '? The model reloads \u2014 about 30 to 60 seconds, and chat is unavailable until it is live.')) { if (liveEngine) engsel.value = liveEngine; return; }
+  engSwitching = which;
+  try { await api('/engine', { method: 'POST', body: JSON.stringify({ engine: which }) }); } catch {}
+  showPkg(await pkgStatus()); watchEngine();
+};
+document.addEventListener('pointerdown', e => {
+  if (!panel.classList.contains('open')) return;
+  if (panel.contains(e.target) || gear.contains(e.target)) return;
+  panel.classList.remove('open'); gear.setAttribute('aria-expanded', false);
+}, true);
+if (voice.checked) voice.onchange();
+</script>
+</body>
+</html>

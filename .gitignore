@@ -1,0 +1,16 @@
+# secrets / credentials — never commit
+api-key.txt
+*.pem
+*.key
+*.crt
+# local state
+chats/
+candidates/
+*.gguf
+*.safetensors
+*.onnx
+*.log
+tools/*.log
+components.txt
+__pycache__/
+*.pyc
