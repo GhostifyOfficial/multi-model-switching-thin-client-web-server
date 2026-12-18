@@ -2,57 +2,160 @@
 
 A small, self-hosted web client and gateway for talking to a local large language model
 from a phone or any browser on your network. A single HTML page is the entire front end;
-a Python gateway sits in front of the model and adds the pieces a bare inference server
-does not provide — a system prompt, web-search tools, speech in and out, saved chats, and
-the ability to switch which model backend is running without touching the page.
+a Python gateway sits in front of the model and adds the pieces a bare inference server does
+not provide — a system prompt, web-search tools, speech in and out, saved chats, and the
+ability to switch which model backend is running without touching the page.
 
-## What it is
+This repository contains the client and the gateway only. The inference engines, the speech
+and voice services, and the model files are not included; you supply and configure them. The
+sections below describe exactly what to install and which values to change.
 
-- **`voice_chat.html`** — the thin client. One self-contained file: chat, saved threads,
-  a settings panel (Chat and System tabs), streamed text-to-speech, microphone input,
-  a thinking-mode toggle, and an engine selector. It talks only to the gateway.
-- **`voice_gateway.py`** — the gateway (default port 9932). It serves the page, proxies
-  `/v1/chat/completions` to whichever model is live on `127.0.0.1:8091`, runs tool calls
-  itself, and exposes small control endpoints (`/status`, `/start`, `/stop`, `/engine`).
-- **`pocket_server.py`, `kokoro_server.py`** — local text-to-speech back ends.
-- **`websearch_mcp.py`** — the web-search, news, fetch and weather tools the gateway calls.
-- **`system-prompt.txt`** — the prompt prepended to each conversation.
-- **`tools/`, `*.vbs`** — optional Windows launchers to start everything hidden at logon.
+## What is in the repository
 
-## How the model switching works
+| File | Purpose |
+|------|---------|
+| `voice_chat.html` | The thin client: chat, saved threads, a settings panel with Chat and System tabs, streamed text-to-speech, microphone input, a thinking-mode toggle, and an engine selector. It talks only to the gateway. |
+| `voice_gateway.py` | The gateway: serves the page, proxies chat completions to whichever model is live, runs tool calls, and exposes control endpoints. Standard library only. |
+| `pocket_server.py`, `kokoro_server.py` | Optional local text-to-speech back ends. |
+| `websearch_mcp.py` | The web search, news, fetch and weather tools the gateway calls. |
+| `system-prompt.txt` | The prompt prepended to each conversation. Edit freely. |
+| `tools/`, `*.vbs` | Optional Windows launchers to start everything at logon. |
+| `web/` | Icons and the web app manifest. |
 
-The gateway knows two back ends, both expected to listen on `127.0.0.1:8091`:
+## How the pieces fit together
 
-- **`censored`** — a stock model served by an external engine.
-- **`regular`** — an uncensored build served by `llama-server` (llama.cpp).
+The gateway listens on one port and talks to several local services, each on its own port:
 
-`POST /engine {"engine":"censored"|"regular"}` stops whatever is running and starts the
-chosen one, reporting progress through `/status` (`model_busy`, then the live `engine`).
-The page's System tab drives this and shows a "Starting…" then "Live" state. Define the
-back-end commands in the `MODEL_BACKENDS` table near the top of `voice_gateway.py`.
+| Service | Default port | Provided by |
+|---------|--------------|-------------|
+| Gateway (serves the page, proxies chat) | 9932 | `voice_gateway.py` |
+| Model (OpenAI-compatible) | 8091 | your inference engine (see below) |
+| Speech to text | 8093 | whisper.cpp server (optional) |
+| Text to speech | 8095 | Pocket TTS (optional); Kokoro on 8094 as a fallback |
 
-## Components and speech
+Only the gateway and a model on 8091 are required. Speech and voice are optional and can be
+started and stopped from the page.
 
-Speech recognition and text-to-speech run as separate services the gateway can start and
-stop on demand (`POST /start` / `/stop` with `{"part":"speech"|"voice"}`). A profile file,
-`components.txt`, lists which services a launch should bring up; the page hides controls
-for anything that is not running, so a text-only session carries no unused voice or mic UI.
+## Requirements
 
-## Configuration
+- A machine that can run your chosen model locally, with enough RAM and, ideally, a GPU.
+- A plain Python 3 interpreter for the gateway (standard library only — no packages needed).
+- An OpenAI-compatible inference server that listens on `127.0.0.1:8091`. This project was
+  built around two: a stock model served by one engine, and an uncensored build served by
+  llama.cpp's `llama-server`. You can use any engine that speaks the OpenAI chat API.
+- For the uncensored/regular backend as configured: a recent **llama.cpp** build whose
+  `llama-server` supports `--flash-attn`, `--reasoning-format`, `--chat-template-kwargs`,
+  `--n-cpu-moe` and `--jinja`, plus the model files in GGUF form.
+- Optional, for speech: a **whisper.cpp** server build and a whisper model plus a VAD model.
+- Optional, for voice: **Pocket TTS**, **Kokoro**, or **Piper**, each with its own runtime and
+  voice files.
+- The launchers and a few gateway helpers are Windows-specific (see Platform notes).
 
-The gateway reads a few environment variables; all are optional:
+Note on model licensing and provenance: choose and vet your own models. If you download
+community GGUF builds, confirm the uploader and scan the files before serving them.
 
-- `GATEWAY_PORT` — main listen port (default `9932`).
-- `GW_TS_HOST`, `GW_LAN_IP` — set both to add a second HTTPS listener on a fixed LAN IP
-  using a Tailscale-issued certificate, so one address works on both your LAN and your
-  tailnet. Left unset, that listener is skipped.
+## Setup
 
-The API key is read at runtime from `api-key.txt` (not included; create your own). The
-file paths in the launchers and the `MODEL_BACKENDS` table are specific to the machine this
-was built on and will need adjusting for another setup.
+1. **Place the files.** Put this repository somewhere stable, for example `D:\LLM`. The code
+   currently assumes `D:\Gemma`; wherever you put it, update the paths listed in step 5.
+
+2. **Create the API key.** The gateway reads its key from `api-key.txt` next to
+   `voice_gateway.py`. Create that file with a single line containing a secret of your choice.
+   It is listed in `.gitignore` and must never be committed. The page asks for this key on
+   first load; you can also open the page once as `https://<host>/#key=YOURKEY` to store it.
+
+3. **Set up the model backend(s) and edit `MODEL_BACKENDS`.** Near the top of
+   `voice_gateway.py` is a `MODEL_BACKENDS` table with two entries, `censored` and `regular`.
+   Each entry has a launch `cmd`, a log file name, and an `alias`. Point the commands at your
+   own engine and model files. The `alias` of each entry **must** match the model id that
+   engine reports at `GET /v1/models`, because the gateway identifies the live engine by that
+   id. If you only want one model, you can define a single entry and ignore the other.
+
+4. **Optional — speech.** Install a whisper.cpp server and a model. Edit the `speech` entry in
+   the `PARTS` table in `voice_gateway.py` to point at your `whisper-server` executable, your
+   model file, and your VAD model. Leave it alone if you do not want microphone input.
+
+5. **Optional — voice.** Install Pocket TTS, Kokoro, or Piper. Edit the `voice` entry in
+   `PARTS` for your text-to-speech server, and review the Piper fallback paths (`PIPER`,
+   `PIPER_VOICE`) and the host constants (`POCKET`, `KOKORO`) near the top of the file.
+
+6. **Change the machine-specific paths.** Every absolute path in these files reflects the
+   machine this was built on and needs adjusting:
+   - `voice_gateway.py`: `PY315`, `STRATA_BIN`, `LLAMA_SERVER`, `CAND`, the `MODEL_BACKENDS`
+     commands, the `PARTS` commands, `PIPER` / `PIPER_VOICE`, the certificate paths and the
+     Tailscale executable path in the `__main__` block at the bottom.
+   - `tools/start-ai.ps1`, `start-ai.vbs`, `start-gateway.vbs`, and any `start-*.ps1`/`.vbs`
+     launchers you create: the Python path and the install directory.
+   - Ports, if 8091/8093/8095/9932 clash with something else: the `UPSTREAM`, `WHISPER`,
+     `KOKORO`, `POCKET` and `PORT` constants, and the `port` fields in `PARTS`.
+
+7. **HTTPS, for microphone access.** Browsers only grant microphone access over HTTPS (or on
+   `localhost`). The gateway opens a second listener on port 9443 using `web/lan-cert.pem` and
+   `web/lan-key.pem` if those exist; generate a self-signed certificate with your machine's LAN
+   IP and host names in the subject-alternative-name field and place it there. These key files
+   are deliberately excluded from the repository.
+
+8. **Optional — one address on LAN and remote.** Set the `GW_TS_HOST` and `GW_LAN_IP`
+   environment variables to add a third HTTPS listener on a fixed LAN IP using a
+   Tailscale-issued certificate, so the same URL works on your home network and over your
+   tailnet. Left unset, that listener is skipped. This requires Tailscale and a DNS or hosts
+   entry pointing the name at your LAN IP.
+
+9. **Choose which services start.** An optional `components.txt` next to `voice_gateway.py`
+   lists the parts a launch should bring up, space-separated, for example `model speech`. If it
+   is absent, all parts are considered enabled. The page hides controls for anything that is not
+   running, and offers to start speech or voice on demand from the System tab.
+
+10. **Run it.** Start your model engine on 8091, then run `python voice_gateway.py`. Open
+    `http://<host>:9932/` (or the HTTPS port) in a browser, enter the API key, and you are
+    connected. On Windows you can use the included launchers and desktop shortcuts to start
+    everything hidden at logon instead.
+
+## Model switching
+
+The gateway knows the two back ends defined in `MODEL_BACKENDS`. `POST /engine` with
+`{"engine":"censored"}` or `{"engine":"regular"}` stops whatever is running on 8091 and starts
+the chosen one, reporting progress through `GET /status` (`model_busy`, then the live `engine`).
+The page's System tab drives this and shows a "Starting…" then "Live" state. The desktop
+launchers do the same thing: each one sets `components.txt`, makes sure the gateway is running,
+and asks it to switch to one engine.
+
+## Control endpoints
+
+All require the `Authorization: Bearer <key>` header except the page itself.
+
+- `GET /status` — state of the model, speech and voice, the enabled set, and the live engine.
+- `POST /engine {"engine":...}` — switch the model backend.
+- `POST /start` / `POST /stop` — bring the enabled services up or down; add `{"part":"speech"}`
+  or `{"part":"voice"}` to act on one service.
+- `POST /v1/chat/completions` — chat; the gateway adds the system prompt and tools and runs any
+  tool calls. Pass `chat_template_kwargs` to control thinking mode per request.
+- `/tts`, `/tts-stream`, `/stt`, `/chats` — voice out, streamed voice out, speech in, saved chats.
+
+## Configuration summary
+
+Environment variables, all optional:
+
+- `GATEWAY_PORT` — main listen port (default 9932).
+- `GW_TS_HOST`, `GW_LAN_IP` — set both to add the fixed-LAN-IP HTTPS listener described above.
+
+The API key lives in `api-key.txt` (not included). The system prompt lives in
+`system-prompt.txt`. The model, speech and voice commands live in the `MODEL_BACKENDS` and
+`PARTS` tables in `voice_gateway.py`.
+
+## Platform notes
+
+The gateway's HTTP, proxying and tool logic are portable, but a few helpers are written for
+Windows and would need adapting elsewhere: the process-management calls (`taskkill`,
+`Get-CimInstance`), the EcoQoS "unthrottle" helper that uses the Win32 API through `ctypes`,
+and all of the `.vbs` / `.ps1` launchers. On another operating system you would replace those
+with the local equivalents and run `voice_gateway.py` directly.
 
 ## Security notes
 
-This is meant to run on a private network or tailnet, not to be exposed to the public
-internet. The gateway's `web_fetch` tool will retrieve any URL the model requests, which is
-worth keeping in mind when choosing a model and deciding whether to enable the web tools.
+This is meant to run on a private network or tailnet, not to be exposed to the public internet.
+The gateway's `web_fetch` tool retrieves any URL the model requests, which is worth keeping in
+mind when choosing a model and deciding whether to enable the web tools — an uncensored model
+will follow instructions embedded in a fetched page more readily than a stock one. Keep the API
+key secret, keep the TLS private keys out of version control, and prefer a private tailnet over
+port-forwarding.
