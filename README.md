@@ -14,11 +14,11 @@ sections below describe exactly what to install and which values to change.
 
 | File | Purpose |
 |------|---------|
-| `voice_chat.html` | The thin client: chat, saved threads, a settings panel with Chat and System tabs, streamed text-to-speech, microphone input, a thinking-mode toggle, and an engine selector. It talks only to the gateway. |
+| `voice_chat.html` | The thin client: chat with saved threads; per-prompt copy/edit/re-run; Markdown including tables; a collapsible "thought process" panel with the answer shown prominently; a settings panel (Chat and System tabs) with a thinking toggle, an engine selector, per-engine system-prompt editor, and on-demand voice/speech services with running indicators. It talks only to the gateway. |
 | `voice_gateway.py` | The gateway: serves the page, proxies chat completions to whichever model is live, runs tool calls, and exposes control endpoints. Standard library only. |
 | `pocket_server.py`, `kokoro_server.py` | Optional local text-to-speech back ends. |
 | `websearch_mcp.py` | The web search, news, fetch and weather tools the gateway calls. |
-| `system-prompt.txt` | The prompt prepended to each conversation. Edit freely. |
+| `system-prompt.txt` | Fallback system prompt. Per-engine overrides live in `prompts/<engine>.txt` and are editable from the page. |
 | `tools/`, `*.vbs` | Optional Windows launchers to start everything at logon. |
 | `web/` | Icons and the web app manifest. |
 
@@ -41,8 +41,10 @@ started and stopped from the page.
 - A machine that can run your chosen model locally, with enough RAM and, ideally, a GPU.
 - A plain Python 3 interpreter for the gateway (standard library only — no packages needed).
 - An OpenAI-compatible inference server that listens on `127.0.0.1:8091`. This project was
-  built around two: a stock model served by one engine, and an uncensored build served by
-  llama.cpp's `llama-server`. You can use any engine that speaks the OpenAI chat API.
+  built around three, selectable from the page: `vanilla` (a stock model served by one
+  engine), `uncensored` (an abliterated build served by llama.cpp's `llama-server`), and
+  `narrative` (a no-refusal storytelling model, also via `llama-server`). You can use any
+  engine that speaks the OpenAI chat API, and define as many or as few as you like.
 - For the uncensored/regular backend as configured: a recent **llama.cpp** build whose
   `llama-server` supports `--flash-attn`, `--reasoning-format`, `--chat-template-kwargs`,
   `--n-cpu-moe` and `--jinja`, plus the model files in GGUF form.
@@ -65,11 +67,11 @@ community GGUF builds, confirm the uploader and scan the files before serving th
    first load; you can also open the page once as `https://<host>/#key=YOURKEY` to store it.
 
 3. **Set up the model backend(s) and edit `MODEL_BACKENDS`.** Near the top of
-   `voice_gateway.py` is a `MODEL_BACKENDS` table with two entries, `censored` and `regular`.
-   Each entry has a launch `cmd`, a log file name, and an `alias`. Point the commands at your
-   own engine and model files. The `alias` of each entry **must** match the model id that
-   engine reports at `GET /v1/models`, because the gateway identifies the live engine by that
-   id. If you only want one model, you can define a single entry and ignore the other.
+   `voice_gateway.py` is a `MODEL_BACKENDS` table whose entries (`vanilla`, `uncensored`,
+   `narrative`) each have a launch `cmd`, a log file name, and an `alias`. Point the commands
+   at your own engine and model files. The `alias` of each entry **must** match the model id
+   that engine reports at `GET /v1/models`, because the gateway identifies the live engine by
+   that id. Add, remove, or rename entries freely — the page's engine selector follows them.
 
 4. **Optional — speech.** Install a whisper.cpp server and a model. Edit the `speech` entry in
    the `PARTS` table in `voice_gateway.py` to point at your `whisper-server` executable, your
@@ -113,9 +115,11 @@ community GGUF builds, confirm the uploader and scan the files before serving th
 
 ## Model switching
 
-The gateway knows the two back ends defined in `MODEL_BACKENDS`. `POST /engine` with
-`{"engine":"censored"}` or `{"engine":"regular"}` stops whatever is running on 8091 and starts
-the chosen one, reporting progress through `GET /status` (`model_busy`, then the live `engine`).
+The gateway knows the back ends defined in `MODEL_BACKENDS` (by default `vanilla`,
+`uncensored`, and `narrative`). `POST /engine` with `{"engine":"<name>"}` stops whatever is
+running on 8091 and starts the chosen one, reporting progress through `GET /status`
+(`model_busy`, then the live `engine`). Only one model is resident at a time, since a single
+consumer GPU rarely holds two.
 The page's System tab drives this and shows a "Starting…" then "Live" state. The desktop
 launchers do the same thing: each one sets `components.txt`, makes sure the gateway is running,
 and asks it to switch to one engine.
@@ -126,6 +130,8 @@ All require the `Authorization: Bearer <key>` header except the page itself.
 
 - `GET /status` — state of the model, speech and voice, the enabled set, and the live engine.
 - `POST /engine {"engine":...}` — switch the model backend.
+- `GET /prompt?engine=<name>` / `POST /prompt {"engine":...,"text":...}` — read or save that
+  engine's system prompt (stored at `prompts/<engine>.txt`); edited from the page's System tab.
 - `POST /start` / `POST /stop` — bring the enabled services up or down; add `{"part":"speech"}`
   or `{"part":"voice"}` to act on one service.
 - `POST /v1/chat/completions` — chat; the gateway adds the system prompt and tools and runs any
@@ -139,9 +145,10 @@ Environment variables, all optional:
 - `GATEWAY_PORT` — main listen port (default 9932).
 - `GW_TS_HOST`, `GW_LAN_IP` — set both to add the fixed-LAN-IP HTTPS listener described above.
 
-The API key lives in `api-key.txt` (not included). The system prompt lives in
-`system-prompt.txt`. The model, speech and voice commands live in the `MODEL_BACKENDS` and
-`PARTS` tables in `voice_gateway.py`.
+The API key lives in `api-key.txt` (not included). Each engine's system prompt lives in
+`prompts/<engine>.txt` (falling back to `system-prompt.txt`) and is editable from the page.
+The model, speech and voice commands live in the `MODEL_BACKENDS` and `PARTS` tables in
+`voice_gateway.py`.
 
 ## Platform notes
 

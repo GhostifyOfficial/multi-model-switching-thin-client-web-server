@@ -35,6 +35,7 @@ PIPER_VOICE = r"D:\AI\piper\voices\en_US-norman-medium.onnx"
 PORT = int(os.environ.get("GATEWAY_PORT", "9932"))
 PAGE = os.path.join(HERE, "voice_chat.html")
 PROMPT_FILE = os.path.join(HERE, "system-prompt.txt")
+PROMPTS_DIR = os.path.join(HERE, "prompts")   # per-engine overrides: prompts/<engine>.txt
 CHATS = os.path.join(HERE, "chats")
 os.makedirs(CHATS, exist_ok=True)
 CHAT_ID = re.compile(r"^/chats/([a-z0-9]{4,40})$")
@@ -68,11 +69,19 @@ TOOLS = [
 ] if TOOL_FUNCS else []
 
 
-def system_prompt() -> str:
-    try:
-        text = open(PROMPT_FILE, encoding="utf-8").read().strip()
-    except OSError:
-        text = ""
+def prompt_raw(engine=None) -> str:
+    """Raw editable prompt text: the per-engine file if present, else the shared default."""
+    paths = ([os.path.join(PROMPTS_DIR, engine + ".txt")] if engine else []) + [PROMPT_FILE]
+    for p in paths:
+        try:
+            return open(p, encoding="utf-8").read()
+        except OSError:
+            continue
+    return ""
+
+
+def system_prompt(engine=None) -> str:
+    text = prompt_raw(engine).strip()
     return text.replace("{date}", datetime.date.today().strftime("%A, %B %d, %Y"))
 
 
@@ -90,17 +99,22 @@ CAND = r"D:\Gemma\candidates"
 TS_HOST = os.environ.get("GW_TS_HOST", "")
 LAN_IP = os.environ.get("GW_LAN_IP", "")
 # llama.cpp speed/behaviour tuning (flag names checked against this build's --help)
-TUNE_FLAGS = ["-fa", "--reasoning-format", "none", "--chat-template-kwargs", "{\"enable_thinking\": false}"]
+TUNE_FLAGS = ["--flash-attn", "on", "--reasoning-format", "none", "--chat-template-kwargs", "{\"enable_thinking\": false}"]
 MODEL_BACKENDS = {
-    "censored": {"alias": "qwen4-35b-a3b-stock", "log": "strata-stock.log",
-                 "cmd": ["cmd", "/c", STRATA_BIN, "serve", "--profile",
-                         os.path.join(HERE, "tools", "strata-stock.json"), "--host", "127.0.0.1", "--port", "8091"]},
-    "regular": {"alias": "qwen4-35b-a3b-uncensored", "log": "llama-uncensored.log",
-                "cmd": [LLAMA_SERVER, "-m", os.path.join(CAND, "Qwen4-UD-IQ3_XXS-00001-of-00002.gguf"),
-                        "--mmproj", os.path.join(CAND, "mmproj-BF16.gguf"), "--host", "127.0.0.1", "--port", "8091",
-                        "--ctx-size", "32768", "--n-gpu-layers", "99", "--n-cpu-moe", "999",
-                        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
-                        "--alias", "qwen4-35b-a3b-uncensored", "--no-warmup", *TUNE_FLAGS]},
+    "vanilla": {"alias": "qwen4-35b-a3b-stock", "log": "strata-stock.log",
+                "cmd": ["cmd", "/c", STRATA_BIN, "serve", "--profile",
+                        os.path.join(HERE, "tools", "strata-stock.json"), "--host", "127.0.0.1", "--port", "8091"]},
+    "uncensored": {"alias": "qwen4-35b-a3b-uncensored", "log": "llama-uncensored.log",
+                   "cmd": [LLAMA_SERVER, "-m", os.path.join(CAND, "Qwen4-UD-IQ3_XXS-00001-of-00002.gguf"),
+                           "--mmproj", os.path.join(CAND, "mmproj-BF16.gguf"), "--host", "127.0.0.1", "--port", "8091",
+                           "--ctx-size", "32768", "--n-gpu-layers", "99", "--n-cpu-moe", "999",
+                           "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
+                           "--alias", "qwen4-35b-a3b-uncensored", "--no-warmup", *TUNE_FLAGS]},
+    "narrative": {"alias": "rocinante-x-12b", "log": "llama-narrative.log",
+                  "cmd": [LLAMA_SERVER, "-m", os.path.join(CAND, "Rocinante-X-12B-v1-IQ4_XS.gguf"),
+                          "--host", "127.0.0.1", "--port", "8091", "--ctx-size", "16384",
+                          "--n-gpu-layers", "20", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+                          "--jinja", "--flash-attn", "on", "--alias", "rocinante-x-12b", "--no-warmup"]},
 }
 PARTS = {
     "model": {"port": 8091, "probe": "/v1/models",
@@ -549,6 +563,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, b'{"error":"no such chat"}', "application/json")
             with open(path, "rb") as fh:
                 return self.reply(200, fh.read(), "application/json")
+        if self.path.split("?")[0] == "/prompt":
+            if not self.authed():
+                return
+            from urllib.parse import parse_qs, urlparse
+            eng = (parse_qs(urlparse(self.path).query).get("engine") or [""])[0]
+            if eng not in MODEL_BACKENDS:
+                return self.reply(400, b'{"error":"unknown engine"}', "application/json")
+            return self.reply(200, json.dumps({"engine": eng, "text": prompt_raw(eng)}).encode(), "application/json")
         if self.path.startswith("/v1/"):
             if self.authed():
                 self.proxy(b"")
@@ -589,6 +611,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = self.body()
+        if self.path == "/prompt":
+            if not self.authed():
+                return
+            try:
+                j = json.loads(data or b"{}")
+                eng, text = j.get("engine"), j.get("text")
+            except ValueError:
+                eng, text = None, None
+            if eng not in MODEL_BACKENDS or not isinstance(text, str):
+                return self.reply(400, b'{"error":"engine + text required"}', "application/json")
+            os.makedirs(PROMPTS_DIR, exist_ok=True)
+            with open(os.path.join(PROMPTS_DIR, eng + ".txt"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            return self.reply(200, b'{"ok":true}', "application/json")
         if self.path == "/engine":
             if not self.authed():
                 return
@@ -652,7 +688,7 @@ class Handler(BaseHTTPRequestHandler):
     # chat with our system prompt and tools; tool calls are run here
     def chat(self, req: dict):
         msgs = list(req.get("messages") or [])
-        sp = system_prompt()
+        sp = system_prompt(current_engine())
         if sp and not any(m.get("role") == "system" for m in msgs):
             msgs.insert(0, {"role": "system", "content": sp})
         stream = bool(req.get("stream"))

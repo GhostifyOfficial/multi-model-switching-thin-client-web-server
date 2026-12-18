@@ -103,6 +103,23 @@
   .tabs .tab { flex:1; padding:9px 4px; font-size:14px; color:var(--dim); border:0; border-bottom:2px solid transparent; background:none; }
   .tabs .tab[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--acc); }
   body.no-voice .act.aud { display:none; }
+  .thought { margin:2px 0 8px; }
+  .thought > summary { color:var(--dim); font-size:13px; cursor:pointer; list-style:none; user-select:none; }
+  .thought > summary::-webkit-details-marker { display:none; }
+  .thought > summary::before { content:"\25B8  "; }
+  .thought[open] > summary::before { content:"\25BE  "; }
+  .thought .tc { color:var(--dim); font-size:13px; line-height:1.5; border-left:2px solid var(--line); padding-left:10px; margin-top:6px; white-space:pre-wrap; }
+  .m.a table { border-collapse:collapse; margin:10px 0; font-size:14px; display:block; overflow-x:auto; }
+  .m.a th, .m.a td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
+  .m.a th { background:var(--tint); font-weight:600; }
+  .u-acts { margin-top:4px !important; margin-bottom:16px !important; justify-content:flex-end; }
+  .svc { display:flex; align-items:center; gap:8px; }
+  .svc-dot { width:8px; height:8px; border-radius:50%; background:#4a4a45; flex:none; }
+  .svc-dot.on { background:#5fa463; }
+  .prow { display:flex; flex-direction:column; gap:8px; padding:10px 0; }
+  .prow textarea { width:100%; box-sizing:border-box; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:8px; font:inherit; font-size:13px; line-height:1.5; resize:vertical; }
+  .prow-b { display:flex; align-items:center; gap:8px; }
+  .pmsg { color:var(--dim); font-size:13px; }
 </style>
 </head>
 <body>
@@ -143,11 +160,15 @@
   </div>
   <div id="tab-system" hidden>
     <div class="row"><label for="engsel">Engine<small id="engst">—</small></label>
-      <select id="engsel"><option value="censored">Censored</option><option value="regular">Regular</option></select></div>
+      <select id="engsel"><option value="vanilla">Vanilla</option><option value="uncensored">Uncensored</option><option value="narrative">Narrative</option></select></div>
     <div class="row"><label>Model<small id="modelst">—</small></label></div>
-    <div class="row"><label for="voicebtn">Voice service<small>Text to speech. Off by default to save compute.</small></label><button type="button" id="voicebtn" class="prev">Start</button></div>
-    <div class="row"><label for="speechbtn">Speech service<small>Microphone transcription.</small></label><button type="button" id="speechbtn" class="prev">Start</button></div>
+    <div class="row"><label for="voicebtn">Voice service<small>Text to speech. Off by default to save compute.</small></label><span class="svc"><span class="svc-dot" id="voicedot"></span><button type="button" id="voicebtn" class="prev">Start</button></span></div>
+    <div class="row"><label for="speechbtn">Speech service<small>Microphone transcription.</small></label><span class="svc"><span class="svc-dot" id="speechdot"></span><button type="button" id="speechbtn" class="prev">Start</button></span></div>
     <div class="row"><label>AI package<small id="pkgst">Checking</small></label><button type="button" id="pkgbtn" class="prev">Shut down</button></div>
+    <div class="row"><label for="pengsel">System prompt<small>Per engine. Edit and save.</small></label>
+      <select id="pengsel"><option value="vanilla">Vanilla</option><option value="uncensored">Uncensored</option><option value="narrative">Narrative</option></select></div>
+    <div class="prow"><textarea id="ptext" rows="6" spellcheck="false"></textarea>
+      <div class="prow-b"><button type="button" id="psave" class="prev">Save</button><button type="button" id="pload" class="prev">Reload</button><span id="pmsg" class="pmsg"></span></div></div>
   </div>
 </div>
 <div id="log"></div>
@@ -205,7 +226,7 @@ function render() {
   $('title').textContent = chat.title || 'New chat';
   for (const m of chat.messages) {
     const el = add(m.role === 'user' ? 'u' : 'a', m.content);
-    if (m.role === 'assistant') sayButton(el, m.content);
+    if (m.role === 'assistant') sayButton(el, splitThink(m.content).out);
   }
 }
 function ago(t) {
@@ -373,9 +394,23 @@ function cachedWav(text) {
 // light markdown for replies: code blocks, inline code, bold, italics, bullets
 function md(t) {
   const esc = x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+  const tables = str => {
+    const L = str.split('\n'), out = []; let i = 0;
+    while (i < L.length) {
+      if (/^\s*\|.*\|\s*$/.test(L[i]) && i + 1 < L.length && /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(L[i + 1])) {
+        const head = cells(L[i]); i += 2; const rows = [];
+        while (i < L.length && /^\s*\|.*\|\s*$/.test(L[i])) { rows.push(cells(L[i])); i++; }
+        let h = '<table><thead><tr>' + head.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>';
+        for (const r of rows) h += '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>';
+        out.push(h + '</tbody></table>');
+      } else { out.push(L[i]); i++; }
+    }
+    return out.join('\n');
+  };
   return t.split(/(```[\s\S]*?(?:```|$))/).map((part, i) => {
     if (i % 2) return '<pre>' + esc(part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '')) + '</pre>';
-    return esc(part)
+    return tables(esc(part))
       .replace(/`([^`\n]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>')
@@ -383,10 +418,23 @@ function md(t) {
       .replace(/^\s*[-*]\s+/gm, '\u2022 ');
   }).join('');
 }
+function splitThink(t) {
+  let thought = '', out = (t || '');
+  out = out.replace(/<think>([\s\S]*?)<\/think>/g, (m, g) => { thought += g; return ''; });
+  const open = out.indexOf('<think>');
+  if (open >= 0) { thought += out.slice(open + 7); out = out.slice(0, open); }
+  return { thought: thought.trim(), out: out.trim() };
+}
+function replyHTML(text) {
+  const p = splitThink(text);
+  let h = '';
+  if (p.thought) h += '<details class="thought"><summary>Thought process</summary><div class="tc">' + md(p.thought) + '</div></details>';
+  return h + '<div class="out">' + md(p.out) + '</div>';
+}
 function add(cls, text) {
   const d = document.createElement('div');
   d.className = 'm ' + cls;
-  if (cls === 'a') d.innerHTML = md(text); else d.textContent = text;
+  if (cls === 'a') d.innerHTML = replyHTML(text); else d.textContent = text;
   log.appendChild(d); log.scrollTop = log.scrollHeight;
   return d;
 }
@@ -396,7 +444,9 @@ const ICONS = {
   copy: '<svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V5.5a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></svg>',
   done: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   save: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></svg>',
-  wait: '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/></svg>'
+  wait: '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2 2 0 0 0-2.83-2.83L5 17z"/><path d="M13.5 6.5l4 4"/></svg>',
+  rerun: '<svg viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 1 2.1 5.2"/><path d="M4.5 20v-4.5H9"/></svg>'
 };
 function sayButton(el, text) {
   const row = document.createElement('div');
@@ -434,6 +484,14 @@ function sayButton(el, text) {
 function splitSentences(t) {
   return (t.match(/[^.!?\n]+(?:[.!?]+["')\]]*|\n+|$)/g) || []).map(s => s.trim()).filter(Boolean);
 }
+function userActions(el, text) {
+  const row = document.createElement('div'); row.className = 'acts u-acts';
+  const mk = (icon, label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'act'; b.innerHTML = ICONS[icon]; b.title = label; b.setAttribute('aria-label', label); b.onclick = () => fn(b); row.appendChild(b); };
+  mk('copy', 'Copy prompt', async b => { try { await navigator.clipboard.writeText(text); } catch {} b.innerHTML = ICONS.done; setTimeout(() => { b.innerHTML = ICONS.copy; }, 1400); });
+  mk('edit', 'Edit prompt', () => { q.value = text; q.focus(); q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; });
+  mk('rerun', 'Re-run prompt', () => { if (busy) return; q.value = text; q.style.height = 'auto'; $('f').requestSubmit(); });
+  el.after(row);
+}
 
 function startNew() { if (busy) busy.abort(); stopAudio(); closeDrawer(); fresh(); q.focus(); }
 $('new').onclick = startNew; $('new2').onclick = startNew;
@@ -449,7 +507,7 @@ $('f').onsubmit = async e => {
   if (!text) return;
   q.value = ''; q.style.height = 'auto';
   stopAudio();
-  add('u', text);
+  const uel = add('u', text); userActions(uel, text);
   if (!chat) fresh();
   const conv = chat, hist = conv.messages;   // a reply always lands in the chat it was asked in
   hist.push({ role:'user', content:text });
@@ -488,26 +546,26 @@ $('f').onsubmit = async e => {
         }
         if (!piece) continue;
         full += piece; pending += piece;
-        el.innerHTML = md(full); log.scrollTop = log.scrollHeight;
+        el.innerHTML = replyHTML(full); log.scrollTop = log.scrollHeight;
         if (voice.checked) {
           // the first piece ends at the first comma so speech starts sooner; later pieces end at sentences
           const m = (!said && pending.match(/^[\s\S]{14,}?[,;:]\s/))
                  || pending.match(/^[\s\S]*[.!?:;]["')\]]*\s|^[\s\S]*\n/);
           const inCode = (full.split('```').length - 1) % 2 === 1;
           if (m && m[0].trim().length > 1 && !inCode) {
-            speak(m[0], take); said++; pending = pending.slice(m[0].length);
+            const say = m[0].replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<\/?think>/g, ''); if (say.trim()) speak(say, take); said++; pending = pending.slice(m[0].length);
           }
         }
       }
     }
-    if (voice.checked && pending.trim()) speak(pending, take);
-    if (voice.checked) { take.total = take.n; rememberAudio(full, take); }
+    if (voice.checked) { const tail = pending.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<\/?think>/g, '').trim(); if (tail) speak(tail, take); }
+    if (voice.checked) { take.total = take.n; rememberAudio(splitThink(full).out, take); }
     hist.push({ role:'assistant', content: full });
-    sayButton(el, full);
+    sayButton(el, splitThink(full).out);
     save(conv);
   } catch (err) {
     if (err.name !== 'AbortError') { el.className = 'm err'; el.textContent = String(err.message || err); hist.pop(); }
-    else if (full) { hist.push({ role:'assistant', content: full }); sayButton(el, full); save(conv); }
+    else if (full) { hist.push({ role:'assistant', content: full }); sayButton(el, splitThink(full).out); save(conv); }
   } finally {
     busy = null; go.classList.remove('busy');
   }
@@ -686,7 +744,7 @@ function showPkg(st) {
   if ($('modelst')) $('modelst').textContent = st.parts.model ? 'Running' : 'Off';
   svc('voicebtn', st.parts.voice, st.busy);
   svc('speechbtn', st.parts.speech, st.busy);
-  const EMAP = { censored: 'Censored', regular: 'Regular' }, eng = $('engst');
+  const EMAP = { vanilla: 'Vanilla', uncensored: 'Uncensored', narrative: 'Narrative' }, eng = $('engst');
   if (eng) {
     if (st.model_busy === 'starting') { eng.textContent = 'Starting ' + (EMAP[engSwitching] || 'engine') + '…'; pkgMsg = 'Switching engine to ' + (EMAP[engSwitching] || '') + '…'; }
     else if (st.engine && EMAP[st.engine]) { eng.textContent = 'Live: ' + EMAP[st.engine]; liveEngine = st.engine; engSwitching = null; const se = $('engsel'); if (se && document.activeElement !== se) se.value = st.engine; }
@@ -695,7 +753,7 @@ function showPkg(st) {
   }
   applyCaps(st);
 }
-function svc(btnId, up, busy) { const b = $(btnId); if (!b) return; b.textContent = up ? 'Stop' : 'Start'; b.disabled = !!busy; }
+function svc(btnId, up, busy) { const b = $(btnId); if (!b) return; b.textContent = up ? 'Stop' : 'Start'; b.disabled = !!busy; const dot = $(btnId.replace('btn', 'dot')); if (dot) dot.classList.toggle('on', !!up); }
 function pollSoon() { let n = 0; const t = setInterval(async () => { showPkg(await pkgStatus()); if (++n >= 5) clearInterval(t); }, 1500); }
 function applyCaps(st) {
   const p = st.parts || {};
@@ -738,18 +796,23 @@ function selTab(sys) {
   $('tab-chat').hidden = sys; $('tab-system').hidden = !sys;
   $('tab-b-chat').setAttribute('aria-selected', !sys);
   $('tab-b-sys').setAttribute('aria-selected', sys);
-  if (sys) pkgStatus().then(showPkg);
+  if (sys) { pkgStatus().then(showPkg); loadPrompt(); }
 }
 $('tab-b-chat').onclick = () => selTab(false);
 $('tab-b-sys').onclick = () => selTab(true);
 $('voicebtn').onclick = async () => { const st = await pkgStatus(); if (!st) return; await api('/' + (st.parts.voice ? 'stop' : 'start'), { method: 'POST', body: JSON.stringify({ part: 'voice' }) }); pollSoon(); };
 $('speechbtn').onclick = async () => { const st = await pkgStatus(); if (!st) return; await api('/' + (st.parts.speech ? 'stop' : 'start'), { method: 'POST', body: JSON.stringify({ part: 'speech' }) }); pollSoon(); };
+const pengsel = $('pengsel'), ptext = $('ptext');
+async function loadPrompt() { try { const r = await api('/prompt?engine=' + pengsel.value); if (r.ok) { const j = await r.json(); ptext.value = j.text || ''; } } catch {} }
+pengsel.onchange = loadPrompt;
+$('pload').onclick = loadPrompt;
+$('psave').onclick = async () => { try { const r = await api('/prompt', { method: 'POST', body: JSON.stringify({ engine: pengsel.value, text: ptext.value }) }); $('pmsg').textContent = r.ok ? 'Saved' : 'Failed'; } catch { $('pmsg').textContent = 'Failed'; } setTimeout(() => { $('pmsg').textContent = ''; }, 1600); };
 const engsel = $('engsel');
 function watchEngine() { clearInterval(pkgPoll); pkgPoll = setInterval(async () => { const st = await pkgStatus(); showPkg(st); if (st && !st.model_busy && !st.busy) clearInterval(pkgPoll); }, 2500); }
 engsel.onchange = async () => {
   const which = engsel.value;
   if (which === liveEngine) return;
-  if (!confirm('Switch engine to ' + (which === 'regular' ? 'Regular' : 'Censored') + '? The model reloads \u2014 about 30 to 60 seconds, and chat is unavailable until it is live.')) { if (liveEngine) engsel.value = liveEngine; return; }
+  if (!confirm('Switch engine to ' + (which.charAt(0).toUpperCase() + which.slice(1)) + '? The model reloads \u2014 about 30 to 60 seconds, and chat is unavailable until it is live.')) { if (liveEngine) engsel.value = liveEngine; return; }
   engSwitching = which;
   try { await api('/engine', { method: 'POST', body: JSON.stringify({ engine: which }) }); } catch {}
   showPkg(await pkgStatus()); watchEngine();
