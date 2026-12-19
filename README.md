@@ -150,6 +150,24 @@ The API key lives in `api-key.txt` (not included). Each engine's system prompt l
 The model, speech and voice commands live in the `MODEL_BACKENDS` and `PARTS` tables in
 `voice_gateway.py`.
 
+## Agent tools, slash commands, and self-heal
+
+Beyond the web tools, the model can call a few always-available tools during a turn
+(`get_datetime`, `calculator`, `read_file` — the last sandboxed to `agent-files/`), over a
+loop of up to six tool rounds. A web-search toggle on the page gates the web tools per request.
+
+The page understands slash commands typed in the message box, run without the model:
+`/help`, `/tools`, `/clear`, `/engine v|u|n`, `/web on|off`, `/diagnose`, and — when the
+optional [obscura](https://github.com/h4ckf0r0day/obscura) browser is installed at
+`D:\AI\obscura\obscura.exe` — `/fetch <url>`, `/save "url"`, and
+`/scrape [image|audio|video|all] "url"`. If obscura is present it also serves as an automatic
+fallback when a normal `web_fetch` is blocked or returns nothing.
+
+A small watchdog thread keeps one known-good action autonomous: if a model was wanted and the
+backend goes unreachable (crash/OOM) while not mid-switch, it relaunches the last engine. A
+manual shutdown clears that intent so it is not fought. `/diagnose` gathers a status + log
+snapshot and asks the model to interpret it; it proposes fixes rather than applying them.
+
 ## Platform notes
 
 The gateway's HTTP, proxying and tool logic are portable, but a few helpers are written for

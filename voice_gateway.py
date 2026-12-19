@@ -46,10 +46,10 @@ HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrad
 
 try:
     import websearch_mcp as web
-    TOOL_FUNCS = {"web_search": web.search, "web_news": web.news, "web_fetch": web.fetch, "web_weather": web.weather}
+    WEB_FUNCS = {"web_search": web.search, "web_news": web.news, "web_fetch": web.fetch, "web_weather": web.weather}
 except Exception as e:  # tools off, chat still works
     sys.stderr.write("web tools unavailable: %s\n" % e)
-    TOOL_FUNCS = {}
+    WEB_FUNCS = {}
 
 
 def _fn(name, desc, props, required):
@@ -57,7 +57,7 @@ def _fn(name, desc, props, required):
         "type": "object", "properties": props, "required": required}}}
 
 
-TOOLS = [
+WEB_TOOLS = [
     _fn("web_search", "Search the web. Returns title, URL and snippet per result. If the snippets answer the "
         "question, answer at once; otherwise call web_fetch on the one best URL.",
         {"query": {"type": "string"}}, ["query"]),
@@ -66,7 +66,110 @@ TOOLS = [
     _fn("web_fetch", "Main text of one web page.", {"url": {"type": "string"}}, ["url"]),
     _fn("web_weather", "Current weather and 7-day forecast for a place name. Always use this for weather.",
         {"location": {"type": "string"}}, ["location"]),
-] if TOOL_FUNCS else []
+] if WEB_FUNCS else []
+
+# ---------- agent tools (always available) + obscura browser fallback ----------
+OBSCURA = r"D:\AI\obscura\obscura.exe"
+AGENT_ROOT = os.path.join(HERE, "agent-files")     # sandbox the agent can read; also where /save and /scrape write
+
+
+def _nowin():
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def obscura_ok():
+    return os.path.exists(OBSCURA)
+
+
+def obscura_run(args, timeout=75):
+    try:
+        p = subprocess.run([OBSCURA] + args, capture_output=True, text=True, timeout=timeout, creationflags=_nowin())
+        return p.stdout or ""
+    except Exception:
+        return ""
+
+
+def obscura_fetch(url, dump="markdown", timeout=75):
+    if not (url or "").startswith("http"):
+        url = "https://" + (url or "")
+    return obscura_run(["fetch", url, "--dump", dump, "--stealth", "--quiet", "--timeout", "45"], timeout)
+
+
+_FAIL = re.compile(r"(enable javascript|access denied|forbidden|captcha|are you a robot|just a moment|"
+                   r"cloudflare|too many requests|\b403\b|\b429\b|\b503\b)", re.I)
+
+
+def looks_failed(text):
+    t = (text or "").strip()
+    return (not t) or len(t) < 80 or t.lower().startswith("tool failed") or bool(_FAIL.search(t[:600]))
+
+
+def tool_get_datetime(**k):
+    return datetime.datetime.now().strftime("%A, %B %d, %Y  %H:%M:%S") + " local time"
+
+
+import ast as _ast, operator as _oper
+_OPS = {_ast.Add: _oper.add, _ast.Sub: _oper.sub, _ast.Mult: _oper.mul, _ast.Div: _oper.truediv,
+        _ast.Pow: _oper.pow, _ast.Mod: _oper.mod, _ast.FloorDiv: _oper.floordiv,
+        _ast.USub: _oper.neg, _ast.UAdd: _oper.pos}
+
+
+def _ceval(node):
+    if isinstance(node, _ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, _ast.BinOp) and type(node.op) in _OPS:
+        return _OPS[type(node.op)](_ceval(node.left), _ceval(node.right))
+    if isinstance(node, _ast.UnaryOp) and type(node.op) in _OPS:
+        return _OPS[type(node.op)](_ceval(node.operand))
+    raise ValueError("unsupported expression")
+
+
+def tool_calculator(expression="", **k):
+    try:
+        return str(_ceval(_ast.parse(str(expression), mode="eval").body))
+    except Exception:
+        return "Could not evaluate: %r" % expression
+
+
+def _safe_under_root(path):
+    base = os.path.realpath(AGENT_ROOT)
+    try:
+        os.makedirs(base, exist_ok=True)
+    except OSError:
+        pass
+    full = os.path.realpath(os.path.join(base, str(path or "").lstrip("/\\")))
+    if full != base and not full.startswith(base + os.sep):
+        return None, base
+    return full, base
+
+
+def tool_read_file(path="", **k):
+    full, base = _safe_under_root(path)
+    if full is None:
+        return "Path is outside the allowed folder (%s)." % AGENT_ROOT
+    if os.path.isdir(full):
+        try:
+            return "Folder '%s' contains:\n%s" % (path or ".", "\n".join(sorted(os.listdir(full))[:200]) or "(empty)")
+        except OSError as e:
+            return "List error: %s" % e
+    if not os.path.isfile(full):
+        return "No such file under the allowed folder: %s" % path
+    try:
+        return open(full, encoding="utf-8", errors="replace").read()[:6000]
+    except OSError as e:
+        return "Read error: %s" % e
+
+
+AGENT_FUNCS = {"get_datetime": tool_get_datetime, "calculator": tool_calculator, "read_file": tool_read_file}
+AGENT_TOOLS = [
+    _fn("get_datetime", "The current local date and time.", {}, []),
+    _fn("calculator", "Evaluate an arithmetic expression exactly (+ - * / ** % //). Use for any math.",
+        {"expression": {"type": "string"}}, ["expression"]),
+    _fn("read_file", "Read a text file, or list a folder, inside the agent files folder. Give a path relative to it.",
+        {"path": {"type": "string"}}, ["path"]),
+]
+TOOL_FUNCS = {**WEB_FUNCS, **AGENT_FUNCS}
+TOOLS = WEB_TOOLS + AGENT_TOOLS
 
 
 def prompt_raw(engine=None) -> str:
@@ -132,7 +235,7 @@ PARTS = {
               "cmd": [r"D:\AI\pocket\venv\Scripts\python.exe", "-u", os.path.join(HERE, "pocket_server.py")],
               "log": "pocket.log"},
 }
-STATE = {"busy": "", "model_busy": "", "engine": ""}   # package: "", "starting", "stopping"; model_busy: "", "starting"; engine: logical engine last selected
+STATE = {"busy": "", "model_busy": "", "engine": "", "want_model": False}   # want_model: watchdog should keep a model up
 COMPONENTS_FILE = os.path.join(HERE, "components.txt")   # launcher writes which parts this profile runs
 
 
@@ -244,6 +347,8 @@ def stop_package():
     if STATE["busy"]:
         return
     STATE["busy"] = "stopping"
+    STATE["want_model"] = False     # a manual shutdown: the watchdog must not relaunch the model
+    STATE["engine"] = ""
     try:
         subprocess.run(["taskkill", "/im", "llama-server.exe", "/f"], capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -314,6 +419,7 @@ def switch_engine(which):
     if which not in MODEL_BACKENDS or STATE["model_busy"]:
         return
     target = GROUP[which]
+    STATE["want_model"] = True
     # Same process already up (e.g. Uncensored <-> Narrative): just flip the logical engine, no reload.
     if live_group() == target:
         STATE["engine"] = which
@@ -335,6 +441,110 @@ def switch_engine(which):
         warm()
     finally:
         STATE["model_busy"] = ""
+
+
+# ---------- self-heal watchdog + diagnosis + obscura commands
+
+def _watch_note(msg):
+    try:
+        with open(os.path.join(LOGS, "watchdog.log"), "a", encoding="utf-8") as fh:
+            fh.write("%s %s\n" % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except OSError:
+        pass
+
+
+def watchdog():
+    """Autonomous self-heal, bounded to a known-good action: if a model was wanted and the
+    backend has gone unreachable (crash/OOM) while not mid-switch, relaunch the last engine."""
+    import time as _wt
+    while True:
+        _wt.sleep(15)
+        try:
+            if STATE.get("want_model") and not STATE["model_busy"] and live_group() is None:
+                eng = STATE.get("engine") or "uncensored"
+                _watch_note("model unreachable -> relaunching %s" % eng)
+                switch_engine(eng)
+                _watch_note("relaunch finished; live_group=%s" % live_group())
+        except Exception as e:
+            _watch_note("error %r" % e)
+
+
+def diagnose_text():
+    """A plain diagnostic snapshot for /diagnose: status, GPU, and the tail of the key logs."""
+    out = ["STATUS: " + json.dumps(status())]
+    try:
+        smi = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu",
+                              "--format=csv,noheader"], capture_output=True, text=True, creationflags=_nowin()).stdout.strip()
+        out.append("GPU: " + (smi or "n/a"))
+    except Exception as e:
+        out.append("GPU: err %r" % e)
+    out.append("obscura installed: %s" % obscura_ok())
+    for lg in ("gateway.log", "llama-unbound.log", "whisper.log", "watchdog.log"):
+        p = os.path.join(LOGS, lg)
+        try:
+            tail = open(p, encoding="utf-8", errors="replace").read().splitlines()[-12:]
+            if tail:
+                out.append("--- %s (tail) ---\n%s" % (lg, "\n".join(tail)))
+        except OSError:
+            pass
+    return "\n".join(out)
+
+
+_MEDIA_EXT = {
+    "image": (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp", ".avif"),
+    "audio": (".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".opus"),
+    "video": (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v", ".ts"),
+}
+
+
+def obscura_command(what):
+    """Backs the /fetch, /scrape and /save slash commands. Returns a JSON-able dict."""
+    if not obscura_ok():
+        return {"error": "obscura is not installed."}
+    cmd = (what.get("cmd") or "fetch").lower()
+    url = what.get("url") or ""
+    if not url:
+        return {"error": "no url"}
+    if cmd == "fetch":
+        return {"text": (obscura_fetch(url, "markdown") or "(nothing returned)")[:8000]}
+    if cmd == "save":
+        html = obscura_fetch(url, "html")
+        full, base = _safe_under_root("saved")
+        os.makedirs(full, exist_ok=True)
+        slug = re.sub(r"[^\w.-]", "_", re.sub(r"^https?://(www\.)?", "", url).split("/")[0])[:60] or "page"
+        dest = os.path.join(full, slug + ".html")
+        try:
+            open(dest, "w", encoding="utf-8").write(html or "")
+        except OSError as e:
+            return {"error": "write failed: %s" % e}
+        return {"saved": dest, "chars": len(html or "")}
+    if cmd == "scrape":
+        kind = (what.get("kind") or "all").lower()
+        raw = obscura_run(["fetch", (url if url.startswith("http") else "https://" + url),
+                           "--dump", "assets", "--stealth", "--quiet", "--timeout", "45"])
+        urls = []
+        for line in raw.splitlines():
+            u = ""
+            try:
+                o = json.loads(line); u = o.get("url") or o.get("href") or ""
+            except ValueError:
+                u = line.strip()
+            if u.startswith("http"):
+                urls.append(u)
+        if kind != "all":
+            exts = _MEDIA_EXT.get(kind, ())
+            urls = [u for u in urls if u.split("?")[0].lower().endswith(exts)]
+        full, base = _safe_under_root("media")
+        os.makedirs(full, exist_ok=True)
+        saved = []
+        for u in urls[:40]:
+            fn = re.sub(r"[^\w.-]", "_", u.split("?")[0].split("/")[-1] or "file")[:80]
+            dest = os.path.join(full, fn)
+            obscura_run(["fetch", u, "--dump", "original", "--stealth", "--quiet", "--timeout", "45", "--output", dest])
+            if os.path.exists(dest):
+                saved.append(dest)
+        return {"saved": saved, "count": len(saved), "found": len(urls)}
+    return {"error": "unknown command %s" % cmd}
 
 
 # ---------- speech out
@@ -487,9 +697,15 @@ def run_tool(name: str, args_json: str) -> str:
     if not f:
         return "Unknown tool %s." % name
     try:
-        return str(f(**args))[:6000]
+        result = str(f(**args))[:6000]
     except Exception as e:
-        return "Tool failed: %s" % e
+        result = "Tool failed: %s" % e
+    # Automatic fallback: if a normal web fetch failed/was blocked, retry the page through obscura.
+    if name == "web_fetch" and obscura_ok() and looks_failed(result):
+        alt = obscura_fetch(args.get("url", ""), "markdown")
+        if alt and len(alt.strip()) > len((result or "").strip()):
+            return ("[fetched via obscura]\n" + alt)[:6000]
+    return result
 
 
 TEXT_CALL = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.S)
@@ -559,6 +775,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.authed():
                 self.reply(200, json.dumps(status()).encode(), "application/json")
             return
+        if self.path == "/tools":
+            if not self.authed():
+                return
+            items = [{"name": t["function"]["name"], "description": t["function"]["description"]} for t in TOOLS]
+            return self.reply(200, json.dumps({"tools": items, "obscura": obscura_ok()}).encode(), "application/json")
+        if self.path == "/diagnose":
+            if not self.authed():
+                return
+            return self.reply(200, json.dumps({"report": diagnose_text()}).encode(), "application/json")
         if self.path == "/chats":
             if not self.authed():
                 return
@@ -630,6 +855,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = self.body()
+        if self.path == "/obscura":
+            if not self.authed():
+                return
+            try:
+                what = json.loads(data or b"{}")
+            except ValueError:
+                return self.reply(400, b'{"error":"bad json"}', "application/json")
+            return self.reply(200, json.dumps(obscura_command(what)).encode(), "application/json")
         if self.path == "/prompt":
             if not self.authed():
                 return
@@ -730,7 +963,7 @@ class Handler(BaseHTTPRequestHandler):
 
         seen = set()
         try:
-            LAST = 2                                     # two rounds of lookups at most, then answer
+            LAST = 6                                     # agent: up to six tool rounds, then answer
             for rnd in range(LAST + 1):
                 tools_on = bool(TOOLS) and web_pref and rnd < LAST   # web search gated by the page toggle
                 if rnd == LAST and any(m.get("role") == "tool" for m in msgs):
@@ -952,6 +1185,9 @@ if __name__ == "__main__":
             threading.Thread(target=keep_fresh, daemon=True).start()
         except OSError as e:
             sys.stderr.write("home https on 443 not started: %s\n" % e)
+    if live_group() is not None:          # a model is already up (launcher or survived a restart)
+        STATE["want_model"] = True
+    threading.Thread(target=watchdog, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     print("gateway on port %d, tools: %s" % (PORT, ", ".join(TOOL_FUNCS) or "none"), flush=True)
