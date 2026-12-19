@@ -524,10 +524,11 @@ def obscura_command(what):
         buckets = obscura_media(u)      # real rendered-DOM media, typed by kind
         sel = (buckets["image"] + buckets["audio"] + buckets["video"]) if kind == "all" else buckets.get(kind, [])
         seen = set(); sel = [x for x in sel if not (x in seen or seen.add(x))]
+        cap = 500 if what.get("full") else 40      # "full" modifier pulls every match (up to a safety ceiling)
         full, base = _safe_under_root("media")
         os.makedirs(full, exist_ok=True)
         saved, rel = [], []
-        for u2 in sel[:40]:
+        for u2 in sel[:cap]:
             fn = re.sub(r"[^\w.-]", "_", u2.split("?")[0].split("/")[-1] or "file")[:80]
             if "." not in fn:
                 fn += ".bin"

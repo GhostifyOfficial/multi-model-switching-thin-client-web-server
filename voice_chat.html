@@ -134,6 +134,7 @@
   .aci.sel { background:var(--tint); }
   .aci .k { font:13px ui-monospace, Consolas, monospace; color:var(--acc); flex:none; }
   .aci .d { color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ac-h .ac-note { float:right; color:var(--dim); font-size:11px; font-weight:400; letter-spacing:0; text-transform:none; }
   .u-acts { margin-top:4px !important; margin-bottom:16px !important; justify-content:flex-end; }
   .svc { display:flex; align-items:center; gap:8px; }
   .svc-dot { width:8px; height:8px; border-radius:50%; background:#4a4a45; flex:none; }
@@ -560,7 +561,7 @@ const HELP_HTML =
   '<span class="cmd">/web on|off</span> - toggle web search<br>' +
   '<span class="cmd">/fetch &lt;url&gt;</span> - pull a page as text (via obscura)<br>' +
   '<span class="cmd">/save [host|device] "url"</span> - save the rendered page (host = PC, device = this phone)<br>' +
-  '<span class="cmd">/scrape [image|audio|video|all] [host|device] "url"</span> - download media from a page';
+  '<span class="cmd">/scrape [image|audio|video|all] [host|device] [full] "url"</span> - download media from a page (default: up to 40 files; full = all)';
 async function handleSlash(text) {
   const sp = text.indexOf(' ');
   const cmd = (sp < 0 ? text : text.slice(0, sp)).toLowerCase();
@@ -622,10 +623,11 @@ async function handleSlash(text) {
     const low = bare.map(b => b.toLowerCase());
     const kind = low.find(b => kinds.includes(b)) || 'all';
     const dest = low.find(b => b === 'host' || b === 'device') || 'host';
-    if (!url0) { infoBubble('Usage: <span class="cmd">/scrape [image|audio|video|all] [host|device] "url"</span>'); return true; }
-    const el = infoBubble('Scraping ' + kind + ' from ' + escHTML(url0) + ' \u2026');
+    const full = low.includes('full');
+    if (!url0) { infoBubble('Usage: <span class="cmd">/scrape [image|audio|video|all] [host|device] [full] "url"</span>'); return true; }
+    const el = infoBubble('Scraping ' + kind + (full ? ' (all)' : '') + ' from ' + escHTML(url0) + ' \u2026');
     try {
-      const j = await (await api('/obscura', { method: 'POST', body: JSON.stringify({ cmd: 'scrape', kind, url: url0 }) })).json();
+      const j = await (await api('/obscura', { method: 'POST', body: JSON.stringify({ cmd: 'scrape', kind, full, url: url0 }) })).json();
       if (j.error) { el.textContent = 'Error: ' + j.error; return true; }
       const head = 'Saved <strong>' + j.count + '</strong> of ' + j.found + ' ' + kind + ' file(s) to the PC media folder';
       if (dest === 'device' && j.rel && j.rel.length) {
@@ -668,7 +670,7 @@ const SLASH = {
   '/web':      { desc: 'Toggle web search', args: [{ opts: [['on', 'enable'], ['off', 'disable']] }] },
   '/fetch':    { desc: 'Pull a page as text', args: [{ hint: '<url>' }] },
   '/save':     { desc: 'Save a rendered page', args: [{ opts: [['host', 'save on the PC'], ['device', 'to this phone']] }, { hint: '"url"' }] },
-  '/scrape':   { desc: 'Download media from a page', args: [{ opts: [['image', ''], ['audio', ''], ['video', ''], ['all', '']] }, { opts: [['host', 'save on the PC'], ['device', 'to this phone']] }, { hint: '"url"' }] },
+  '/scrape':   { desc: 'Download media from a page', note: 'Saves up to 40 files; add full for every match', args: [{ opts: [['image', ''], ['audio', ''], ['video', ''], ['all', '']] }, { opts: [['host', 'save on the PC'], ['device', 'to this phone']] }, { opts: [['full', 'pull every match']], hint: '"url"' }, { hint: '"url"' }] },
 };
 let acItems = [], acSel = -1;
 function acClose() { acpop.classList.remove('open'); acpop.innerHTML = ''; acItems = []; acSel = -1; }
@@ -688,16 +690,21 @@ function acState() {
   const partial = endsSpace ? '' : (given[given.length - 1] || '');
   const arg = spec.args[argIndex];
   if (!arg) return null;
-  if (arg.hint) return { header: 'Then type', items: [{ key: arg.hint, desc: '', hint: true }] };
-  const items = arg.opts.filter(([k]) => k.startsWith(partial.toLowerCase())).map(([k, d]) => ({ key: k, desc: d }));
-  return items.length ? { header: 'Options', items } : null;
+  const note = spec.note || '';
+  if (arg.opts) {
+    const items = arg.opts.filter(([k]) => k.startsWith(partial.toLowerCase())).map(([k, d]) => ({ key: k, desc: d }));
+    if (arg.hint && !items.some(x => x.key === arg.hint)) items.push({ key: arg.hint, desc: '', hint: true });
+    return items.length ? { header: 'Options', note, items } : null;
+  }
+  if (arg.hint) return { header: 'Then type', note, items: [{ key: arg.hint, desc: '', hint: true }] };
+  return null;
 }
 function acRender() {
   const st = acState();
   if (!st || !st.items.length) return acClose();
   acItems = st.items;
   if (acSel >= acItems.length) acSel = acItems.length - 1;
-  let h = '<div class="ac-h">' + st.header + '</div>';
+  let h = '<div class="ac-h">' + st.header + (st.note ? '<span class="ac-note">' + escHTML(st.note) + '</span>' : '') + '</div>';
   acItems.forEach((it, i) => {
     h += '<div class="aci' + (i === acSel ? ' sel' : '') + '" data-i="' + i + '"><span class="k">' +
          escHTML(it.key) + '</span>' + (it.desc ? '<span class="d">' + escHTML(it.desc) + '</span>' : '') + '</div>';
