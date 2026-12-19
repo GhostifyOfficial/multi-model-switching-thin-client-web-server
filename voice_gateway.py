@@ -517,34 +517,70 @@ def obscura_command(what):
             open(dest, "w", encoding="utf-8").write(html or "")
         except OSError as e:
             return {"error": "write failed: %s" % e}
-        return {"saved": dest, "chars": len(html or "")}
+        return {"saved": dest, "rel": "saved/" + slug + ".html", "chars": len(html or "")}
     if cmd == "scrape":
         kind = (what.get("kind") or "all").lower()
-        raw = obscura_run(["fetch", (url if url.startswith("http") else "https://" + url),
-                           "--dump", "assets", "--stealth", "--quiet", "--timeout", "45"])
-        urls = []
-        for line in raw.splitlines():
-            u = ""
-            try:
-                o = json.loads(line); u = o.get("url") or o.get("href") or ""
-            except ValueError:
-                u = line.strip()
-            if u.startswith("http"):
-                urls.append(u)
-        if kind != "all":
-            exts = _MEDIA_EXT.get(kind, ())
-            urls = [u for u in urls if u.split("?")[0].lower().endswith(exts)]
+        u = url if url.startswith("http") else "https://" + url
+        buckets = obscura_media(u)      # real rendered-DOM media, typed by kind
+        sel = (buckets["image"] + buckets["audio"] + buckets["video"]) if kind == "all" else buckets.get(kind, [])
+        seen = set(); sel = [x for x in sel if not (x in seen or seen.add(x))]
         full, base = _safe_under_root("media")
         os.makedirs(full, exist_ok=True)
-        saved = []
-        for u in urls[:40]:
-            fn = re.sub(r"[^\w.-]", "_", u.split("?")[0].split("/")[-1] or "file")[:80]
+        saved, rel = [], []
+        for u2 in sel[:40]:
+            fn = re.sub(r"[^\w.-]", "_", u2.split("?")[0].split("/")[-1] or "file")[:80]
+            if "." not in fn:
+                fn += ".bin"
             dest = os.path.join(full, fn)
-            obscura_run(["fetch", u, "--dump", "original", "--stealth", "--quiet", "--timeout", "45", "--output", dest])
-            if os.path.exists(dest):
-                saved.append(dest)
-        return {"saved": saved, "count": len(saved), "found": len(urls)}
+            obscura_run(["fetch", u2, "--dump", "original", "--stealth", "--quiet", "--timeout", "45", "--output", dest])
+            if os.path.exists(dest) and os.path.getsize(dest) > 0:
+                saved.append(dest); rel.append("media/" + fn)
+        return {"saved": saved, "rel": rel, "count": len(saved), "found": len(sel)}
     return {"error": "unknown command %s" % cmd}
+
+
+_MEDIA_JS = (
+    "JSON.stringify((function(){var o={image:new Set(),audio:new Set(),video:new Set()};"
+    "function abs(x){try{return x?new URL(x,location.href).href:''}catch(e){return ''}}"
+    "function ss(s){(s||'').split(',').forEach(function(p){var u=abs(p.trim().split(/\\s+/)[0]);if(u)o.image.add(u)})}"
+    "document.querySelectorAll('img').forEach(function(i){var u=abs(i.currentSrc||i.src);if(u)o.image.add(u);ss(i.getAttribute('srcset'))});"
+    "document.querySelectorAll('picture source').forEach(function(s){ss(s.getAttribute('srcset'));var u=abs(s.getAttribute('src'));if(u)o.image.add(u)});"
+    "document.querySelectorAll('video').forEach(function(v){var u=abs(v.currentSrc||v.src);if(u)o.video.add(u);var p=abs(v.getAttribute('poster'));if(p)o.image.add(p);v.querySelectorAll('source').forEach(function(s){var su=abs(s.src);if(su)o.video.add(su)})});"
+    "document.querySelectorAll('audio').forEach(function(a){var u=abs(a.currentSrc||a.src);if(u)o.audio.add(u);a.querySelectorAll('source').forEach(function(s){var su=abs(s.src);if(su)o.audio.add(su)})});"
+    "document.querySelectorAll('*').forEach(function(e){var b;try{b=getComputedStyle(e).backgroundImage}catch(x){return}if(b&&b!=='none'){(b.match(/url\\([^)]+\\)/g)||[]).forEach(function(m){var mm=m.replace(/^url\\((['\\\"]?)/,'').replace(/(['\\\"]?)\\)$/,'');var u=abs(mm);if(u&&u.indexOf('data:')!==0)o.image.add(u)})}});"
+    "return {image:[].concat([...o.image]),audio:[...o.audio],video:[...o.video]};})())"
+)
+
+
+def obscura_media(url):
+    """Collect real media URLs from the rendered DOM (runs the page's JS), typed by kind.
+    Falls back to the static asset list only if the eval fails."""
+    raw = obscura_run(["fetch", url, "--eval", _MEDIA_JS, "--stealth", "--quiet",
+                       "--timeout", "60", "--wait-until", "networkidle0"])
+    out = {"image": [], "audio": [], "video": []}
+    try:
+        j = json.loads(raw.strip())
+        if isinstance(j, str):
+            j = json.loads(j)
+        for k in out:
+            out[k] = [x for x in (j.get(k) or []) if isinstance(x, str) and x.startswith("http")]
+        if out["image"] or out["audio"] or out["video"]:
+            return out
+    except Exception:
+        pass
+    raw2 = obscura_run(["fetch", url, "--dump", "assets", "--stealth", "--quiet", "--timeout", "45"])
+    allu = []
+    for line in raw2.splitlines():
+        x = ""
+        try:
+            o = json.loads(line); x = o.get("url") or o.get("href") or ""
+        except ValueError:
+            x = line.strip()
+        if x.startswith("http"):
+            allu.append(x)
+    for k, exts in _MEDIA_EXT.items():
+        out[k] = [x for x in allu if x.split("?")[0].lower().endswith(exts)]
+    return out
 
 
 # ---------- speech out
@@ -784,6 +820,21 @@ class Handler(BaseHTTPRequestHandler):
             if not self.authed():
                 return
             return self.reply(200, json.dumps({"report": diagnose_text()}).encode(), "application/json")
+        if self.path.split("?")[0] == "/file":
+            if not self.authed():
+                return
+            from urllib.parse import parse_qs, urlparse, unquote
+            rel = unquote((parse_qs(urlparse(self.path).query).get("p") or [""])[0])
+            full, base = _safe_under_root(rel)
+            if full is None or not os.path.isfile(full):
+                return self.reply(404, b"not found", "text/plain")
+            import mimetypes
+            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            try:
+                with open(full, "rb") as fh:
+                    return self.reply(200, fh.read(), ctype)
+            except OSError:
+                return self.reply(404, b"not found", "text/plain")
         if self.path == "/chats":
             if not self.authed():
                 return
