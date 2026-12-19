@@ -100,23 +100,24 @@ TS_HOST = os.environ.get("GW_TS_HOST", "")
 LAN_IP = os.environ.get("GW_LAN_IP", "")
 # llama.cpp speed/behaviour tuning (flag names checked against this build's --help)
 TUNE_FLAGS = ["--flash-attn", "on", "--reasoning-format", "none", "--chat-template-kwargs", "{\"enable_thinking\": false}"]
+# Uncensored and Narrative share ONE running process (same Unbound gguf + vision mmproj).
+# They differ only gateway-side: system prompt and web-tool gating. So switching between
+# them is instant (no model reload). Only crossing to/from Vanilla (a different engine) reloads.
+UNBOUND_CMD = [LLAMA_SERVER, "-m", os.path.join(CAND, "unbound", "Qwen4-35B-A3B-Unbound-IQ3_XXS-00001-of-00002.gguf"),
+               "--mmproj", os.path.join(CAND, "unbound", "mmproj-BF16.gguf"), "--host", "127.0.0.1", "--port", "8091",
+               "--ctx-size", "32768", "--n-gpu-layers", "99", "--n-cpu-moe", "34", "-ot", "per_layer_token_embd=CPU",
+               "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
+               "--alias", "qwen4-35b-a3b-unbound", "--no-warmup", *TUNE_FLAGS]
 MODEL_BACKENDS = {
-    "vanilla": {"alias": "qwen4-35b-a3b-stock", "log": "strata-stock.log",
+    "vanilla": {"alias": "qwen4-35b-a3b-stock", "group": "strata", "log": "strata-stock.log",
                 "cmd": ["cmd", "/c", STRATA_BIN, "serve", "--profile",
                         os.path.join(HERE, "tools", "strata-stock.json"), "--host", "127.0.0.1", "--port", "8091"]},
-    "uncensored": {"alias": "qwen4-35b-a3b-uncensored", "log": "llama-uncensored.log",
-                   "cmd": [LLAMA_SERVER, "-m", os.path.join(CAND, "unbound", "Qwen4-35B-A3B-Unbound-IQ3_XXS-00001-of-00002.gguf"),
-                           "--mmproj", os.path.join(CAND, "unbound", "mmproj-BF16.gguf"), "--host", "127.0.0.1", "--port", "8091",
-                           "--ctx-size", "32768", "--n-gpu-layers", "99", "--n-cpu-moe", "34", "-ot", "per_layer_token_embd=CPU",
-                           "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
-                           "--alias", "qwen4-35b-a3b-uncensored", "--no-warmup", *TUNE_FLAGS]},
-    "narrative": {"alias": "qwen4-35b-a3b-unbound", "log": "llama-narrative.log",
-                  "cmd": [LLAMA_SERVER, "-m", os.path.join(CAND, "unbound", "Qwen4-35B-A3B-Unbound-IQ3_XXS-00001-of-00002.gguf"),
-                          "--host", "127.0.0.1", "--port", "8091", "--ctx-size", "32768",
-                          "--n-gpu-layers", "99", "--n-cpu-moe", "34", "-ot", "per_layer_token_embd=CPU",
-                          "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
-                          "--alias", "qwen4-35b-a3b-unbound", "--no-warmup", *TUNE_FLAGS]},
+    "uncensored": {"alias": "qwen4-35b-a3b-unbound", "group": "unbound", "log": "llama-unbound.log", "cmd": UNBOUND_CMD},
+    "narrative":  {"alias": "qwen4-35b-a3b-unbound", "group": "unbound", "log": "llama-unbound.log", "cmd": UNBOUND_CMD},
 }
+GROUP = {k: b["group"] for k, b in MODEL_BACKENDS.items()}      # engine -> model-process group
+GROUP_ALIAS = {b["group"]: b["alias"] for b in MODEL_BACKENDS.values()}  # group -> alias it reports
+GROUP_DEFAULT = {"strata": "vanilla", "unbound": "uncensored"}  # logical engine to assume for a live group
 PARTS = {
     "model": {"port": 8091, "probe": "/v1/models",
               "cmd": ["cmd", "/c", r"C:\Users\ghost\AppData\Local\Strata\terminal\current\bin\strata.cmd", "serve", "--profile",
@@ -131,7 +132,7 @@ PARTS = {
               "cmd": [r"D:\AI\pocket\venv\Scripts\python.exe", "-u", os.path.join(HERE, "pocket_server.py")],
               "log": "pocket.log"},
 }
-STATE = {"busy": "", "model_busy": ""}   # package: "", "starting", "stopping"; model_busy: "", "starting"
+STATE = {"busy": "", "model_busy": "", "engine": ""}   # package: "", "starting", "stopping"; model_busy: "", "starting"; engine: logical engine last selected
 COMPONENTS_FILE = os.path.join(HERE, "components.txt")   # launcher writes which parts this profile runs
 
 
@@ -272,8 +273,8 @@ def warm():
 
 # ---------- model engine: censored (Strata stock) or regular (llama.cpp uncensored)
 
-def current_engine():
-    """Which backend is live on 8091, by the model id it reports. None if the model is down."""
+def live_group():
+    """Which model-process group is live on 8091, by the model id it reports. None if down."""
     try:
         conn = http.client.HTTPConnection(*UPSTREAM, timeout=3)
         conn.request("GET", "/v1/models")
@@ -282,10 +283,22 @@ def current_engine():
         mid = ((d.get("data") or [{}])[0] or {}).get("id", "")
     except (OSError, ValueError, IndexError):
         return None
-    for k, b in MODEL_BACKENDS.items():
-        if b["alias"] == mid:
-            return k
-    return mid or None
+    for grp, alias in GROUP_ALIAS.items():
+        if alias == mid:
+            return grp
+    return None
+
+
+def current_engine():
+    """The live logical engine. Uncensored and Narrative share one process, so the live
+    group plus the last-selected engine (STATE['engine']) decides which of the two is active."""
+    grp = live_group()
+    if grp is None:
+        return None
+    want = STATE.get("engine")
+    if want and GROUP.get(want) == grp:
+        return want
+    return GROUP_DEFAULT.get(grp)
 
 
 def kill_model():
@@ -300,19 +313,24 @@ def kill_model():
 def switch_engine(which):
     if which not in MODEL_BACKENDS or STATE["model_busy"]:
         return
+    target = GROUP[which]
+    # Same process already up (e.g. Uncensored <-> Narrative): just flip the logical engine, no reload.
+    if live_group() == target:
+        STATE["engine"] = which
+        return
     STATE["model_busy"] = "starting"
     try:
         import time
-        if current_engine() != which:
-            kill_model()
-            time.sleep(3)
-            b = MODEL_BACKENDS[which]
-            log = open(os.path.join(LOGS, b["log"]), "ab")
-            subprocess.Popen(b["cmd"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=NOWIN, cwd=HERE)
-            for _ in range(150):
-                if current_engine() == which:
-                    break
-                time.sleep(2)
+        kill_model()
+        time.sleep(3)
+        b = MODEL_BACKENDS[which]
+        log = open(os.path.join(LOGS, b["log"]), "ab")
+        subprocess.Popen(b["cmd"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=NOWIN, cwd=HERE)
+        for _ in range(150):
+            if live_group() == target:
+                break
+            time.sleep(2)
+        STATE["engine"] = which
         unthrottle(find_pids())
         warm()
     finally:
@@ -690,6 +708,9 @@ class Handler(BaseHTTPRequestHandler):
     def chat(self, req: dict):
         msgs = list(req.get("messages") or [])
         eng = current_engine()
+        # Web search: honor the page toggle when sent; otherwise default off for Narrative, on elsewhere.
+        wv = req.pop("web_search", None)
+        web_pref = (eng != "narrative") if wv is None else bool(wv)
         sp = system_prompt(eng)
         if sp and not any(m.get("role") == "system" for m in msgs):
             msgs.insert(0, {"role": "system", "content": sp})
@@ -711,7 +732,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             LAST = 2                                     # two rounds of lookups at most, then answer
             for rnd in range(LAST + 1):
-                tools_on = bool(TOOLS) and eng != "narrative" and rnd < LAST   # storytelling engine: no web tools
+                tools_on = bool(TOOLS) and web_pref and rnd < LAST   # web search gated by the page toggle
                 if rnd == LAST and any(m.get("role") == "tool" for m in msgs):
                     msgs.append({"role": "user", "content": "Answer my question now from the results above, briefly. Do not call any tools."})
                 body = dict(req, messages=msgs, stream=stream)

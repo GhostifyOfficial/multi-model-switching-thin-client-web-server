@@ -25,11 +25,18 @@
   button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
   svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; display:block; }
 
-  header { display:flex; align-items:center; height:56px; padding:0 8px; flex:none; background:var(--bg); }
-  header h1 { font-size:15px; font-weight:500; margin:0 auto 0 4px; min-width:0; color:var(--soft);
-    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; letter-spacing:.005em; }
-  .ib { width:40px; height:40px; display:grid; place-items:center; color:var(--soft); }
+  header { display:flex; align-items:center; height:60px; padding:0 8px; flex:none; background:var(--bg); }
+  header h1 { font-size:16.5px; font-weight:500; margin:0 auto 0 4px; min-width:0; color:var(--soft);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; letter-spacing:.005em; cursor:text; }
+  .ib { width:44px; height:44px; display:grid; place-items:center; color:var(--soft); }
+  .ib svg { width:23px; height:23px; }
   .ib:active, .ib[aria-expanded="true"] { color:var(--fg); }
+  /* engine status pill in the top bar: dot (green live / grey down) + engine letter */
+  #estat { display:flex; align-items:center; gap:6px; padding:0 8px; flex:none; font-size:13px; color:var(--soft); }
+  #estat .d { width:9px; height:9px; border-radius:50%; background:#4a4a45; flex:none; transition:background .2s; }
+  #estat.on .d { background:#5fa463; }
+  #estat.busy .d { background:var(--acc); }
+  #estat .L { font-weight:600; letter-spacing:.02em; min-width:9px; text-align:center; }
 
   #drawer { position:fixed; inset:0 auto 0 0; width:min(84vw, 320px); background:var(--paper); border-right:1px solid var(--line);
     transform:translateX(-101%); transition:transform .2s cubic-bezier(.2,.7,.2,1); z-index:20; display:flex; flex-direction:column; }
@@ -49,7 +56,7 @@
   .ci .del svg { width:15px; height:15px; }
   .none { color:var(--dim); font-size:14px; padding:10px 20px; }
 
-  #panel { display:none; padding:4px 20px 8px; background:var(--paper); border-top:1px solid var(--line); border-bottom:1px solid var(--line); flex:none; }
+  #panel { display:none; padding:4px 20px 10px; background:#17201f; border-top:1px solid var(--line); border-bottom:1px solid #30423f; box-shadow:0 8px 18px rgba(0,0,0,.35); flex:none; }
   #panel.open { display:block; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:52px; font-size:15px; }
   .row + .row { border-top:1px solid var(--line); }
@@ -80,7 +87,7 @@
   .act:hover, .act:active { color:var(--fg); background:var(--tint); }
   .act:disabled { opacity:.6; }
   .st { color:var(--dim); font-size:13px; margin:0 0 6px; }
-  .st::before { content:""; display:inline-block; width:5px; height:5px; border-radius:50%; background:var(--acc); margin:0 8px 2px 0; vertical-align:middle; }
+  .st::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:#e08a3c; margin:0 8px 2px 0; vertical-align:middle; }
   .err { color:var(--rec); font-size:14.5px; }
 
   #status { height:22px; padding:0 20px; font-size:12.5px; color:var(--dim); flex:none; overflow:hidden; white-space:nowrap; text-align:center; }
@@ -109,6 +116,8 @@
   .thought > summary::before { content:"\25B8  "; }
   .thought[open] > summary::before { content:"\25BE  "; }
   .thought .tc { color:var(--dim); font-size:13px; line-height:1.5; border-left:2px solid var(--line); padding-left:10px; margin-top:6px; white-space:pre-wrap; }
+  .thought > summary .wdot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#4a4a45; margin-right:7px; vertical-align:middle; transition:background .2s; }
+  .thought.web > summary .wdot { background:#e08a3c; }
   .m.a table { border-collapse:collapse; margin:10px 0; font-size:14px; display:block; overflow-x:auto; }
   .m.a th, .m.a td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
   .m.a th { background:var(--tint); font-weight:600; }
@@ -131,6 +140,7 @@
     <svg viewBox="0 0 24 24"><path d="M4 8h16M4 16h10"/></svg>
   </button>
   <h1 id="title">New chat</h1>
+  <div id="estat" title="Engine status"><span class="d"></span><span class="L">·</span></div>
   <button class="ib" id="new" type="button" aria-label="New chat">
     <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
   </button>
@@ -159,6 +169,7 @@
       </select></span></div>
     <div class="row"><label for="think">Thinking<small>Reasons first: more accurate, but slower. Off is fastest.</small></label><input class="sw" type="checkbox" id="think"></div>
     <div class="row"><label for="usectx">Use chat history<small>Off answers only the latest question.</small></label><input class="sw" type="checkbox" id="usectx"></div>
+    <div class="row"><label for="websearch">Web search<small>Let the model look things up online while answering.</small></label><input class="sw" type="checkbox" id="websearch"></div>
     <div class="row" id="row-hands"><label for="hands">Hands-free<small>Keeps the mic open. Talk to interrupt.</small></label><input class="sw" type="checkbox" id="hands"></div>
   </div>
   <div id="tab-system" hidden>
@@ -202,6 +213,10 @@ const hk = new URLSearchParams(location.hash.slice(1)).get('key');
 if (hk) { key = hk.trim(); store.set('gw.key', key); window.history.replaceState(null, '', location.pathname); }
 let history = [];
 let busy = null;
+// Only pin the view to the bottom while generating if the user is already there,
+// so you can freely scroll up to read earlier text mid-reply.
+function nearBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 90; }
+function stick() { log.scrollTop = log.scrollHeight; }
 const usectx = $('usectx');
 usectx.checked = store.get('gw.ctx', '1') === '1';
 usectx.onchange = () => store.set('gw.ctx', usectx.checked ? '1' : '0');
@@ -288,6 +303,9 @@ voice.onchange = async () => {
 const think = $('think');
 think.checked = store.get('gw.think', '0') === '1';
 think.onchange = () => store.set('gw.think', think.checked ? '1' : '0');
+const websearch = $('websearch');
+websearch.checked = store.get('gw.web', '1') === '1';
+websearch.onchange = () => store.set('gw.web', websearch.checked ? '1' : '0');
 
 function askKey() {
   const k = prompt('API key for this server:', key);
@@ -432,7 +450,7 @@ function splitThink(t) {
 function replyHTML(text) {
   const p = splitThink(text);
   let h = '';
-  if (p.thought) h += '<details class="thought"><summary>Thought process</summary><div class="tc">' + md(p.thought) + '</div></details>';
+  if (p.thought) h += '<details class="thought"><summary><span class="wdot"></span>Thought process</summary><div class="tc">' + md(p.thought) + '</div></details>';
   return h + '<div class="out">' + md(p.out) + '</div>';
 }
 function add(cls, text) {
@@ -516,7 +534,7 @@ $('f').onsubmit = async e => {
   const conv = chat, hist = conv.messages;   // a reply always lands in the chat it was asked in
   hist.push({ role:'user', content:text });
   const el = add('a', '');
-  let full = '', pending = '', said = 0;
+  let full = '', pending = '', said = 0, webUsed = false;
   const take = { voice: vsel.value, parts: [], n: 0, total: 0 };
   busy = new AbortController();
   go.classList.add('busy');
@@ -525,6 +543,7 @@ $('f').onsubmit = async e => {
       method:'POST', signal: busy.signal,
       headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer ' + key },
       body: JSON.stringify({ model:'qwen4-35b-a3b', stream:true,
+        web_search: websearch.checked,
         chat_template_kwargs: think.checked ? { enable_thinking:true, reasoning_effort:'high' } : { enable_thinking:false, reasoning_effort:'off' },
         messages: usectx.checked ? hist.slice(-40) : [hist[hist.length - 1]] })
     });
@@ -545,12 +564,17 @@ $('f').onsubmit = async e => {
         let piece = '', obj = null;
         try { obj = JSON.parse(payload); piece = obj.choices?.[0]?.delta?.content || ''; } catch {}
         if (obj && obj.gw_status) {
+          webUsed = true;
+          const was = nearBottom();
           const st = document.createElement('div'); st.className = 'st'; st.textContent = obj.gw_status;
-          el.before(st); log.scrollTop = log.scrollHeight; continue;
+          el.before(st); if (was) stick(); continue;
         }
         if (!piece) continue;
         full += piece; pending += piece;
-        el.innerHTML = replyHTML(full); log.scrollTop = log.scrollHeight;
+        const was = nearBottom();
+        el.innerHTML = replyHTML(full);
+        if (webUsed) { const th = el.querySelector('.thought'); if (th) th.classList.add('web'); }
+        if (was) stick();
         if (voice.checked) {
           // the first piece ends at the first comma so speech starts sooner; later pieces end at sentences
           const m = (!said && pending.match(/^[\s\S]{14,}?[,;:]\s/))
@@ -567,6 +591,7 @@ $('f').onsubmit = async e => {
     hist.push({ role:'assistant', content: full });
     sayButton(el, splitThink(full).out);
     save(conv);
+    if (!conv.titleManual && conv.messages.length <= 2) inferTitle(conv, text);
   } catch (err) {
     if (err.name !== 'AbortError') { el.className = 'm err'; el.textContent = String(err.message || err); hist.pop(); }
     else if (full) { hist.push({ role:'assistant', content: full }); sayButton(el, splitThink(full).out); save(conv); }
@@ -756,6 +781,15 @@ function showPkg(st) {
     else { eng.textContent = 'Model off'; }
   }
   updateEngDesc();
+  const es = $('estat');
+  if (es) {
+    const LET = { vanilla: 'V', uncensored: 'U', narrative: 'N' };
+    const modelUp = !!(st.parts && st.parts.model);
+    const le = (st.engine && LET[st.engine]) ? st.engine : liveEngine;
+    es.classList.toggle('on', modelUp && !st.model_busy);
+    es.classList.toggle('busy', !!st.model_busy);
+    es.querySelector('.L').textContent = st.model_busy ? '\u2026' : (LET[le] || '\u00b7');
+  }
   if (think) { const narr = st.engine === 'narrative'; think.disabled = narr; const tr = think.closest('.row'); if (tr) tr.style.opacity = narr ? '.55' : ''; }
   applyCaps(st);
 }
@@ -802,7 +836,7 @@ function selTab(sys) {
   $('tab-chat').hidden = sys; $('tab-system').hidden = !sys;
   $('tab-b-chat').setAttribute('aria-selected', !sys);
   $('tab-b-sys').setAttribute('aria-selected', sys);
-  if (sys) { pkgStatus().then(showPkg); loadPrompt(); }
+  if (sys) { pkgStatus().then(showPkg); pengsel.value = liveEngine || engsel.value || 'vanilla'; loadPrompt(); }
 }
 $('tab-b-chat').onclick = () => selTab(false);
 $('tab-b-sys').onclick = () => selTab(true);
@@ -812,30 +846,57 @@ const pengsel = $('pengsel'), ptext = $('ptext');
 const ENGDESC = {
   vanilla: 'Stock model. Most accurate and best-behaved for everyday tasks.',
   uncensored: 'Abliterated. Answers anything, strong general ability, few refusals.',
-  narrative: 'Storytelling specialist. Vivid prose and roleplay; web tools off.'
+  narrative: 'Storytelling specialist. Vivid, controlled prose and roleplay.'
 };
 function updateEngDesc() { const e = $('engdesc'); if (e) e.textContent = ENGDESC[engsel.value] || ''; }
-function updatePNote() { const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'Storytelling engine: it honors this system prompt, but keep it light \u2014 heavy rules can flatten the prose. Web tools are off for this engine.' : ''; }
+function updatePNote() { const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'Storytelling engine: it honors this system prompt, but keep it light \u2014 heavy rules can flatten the prose.' : ''; }
 async function loadPrompt() { updatePNote(); try { const r = await api('/prompt?engine=' + pengsel.value); if (r.ok) { const j = await r.json(); ptext.value = j.text || ''; } } catch {} }
 pengsel.onchange = loadPrompt;
 $('pload').onclick = loadPrompt;
 $('psave').onclick = async () => { try { const r = await api('/prompt', { method: 'POST', body: JSON.stringify({ engine: pengsel.value, text: ptext.value }) }); $('pmsg').textContent = r.ok ? 'Saved' : 'Failed'; } catch { $('pmsg').textContent = 'Failed'; } setTimeout(() => { $('pmsg').textContent = ''; }, 1600); };
 const engsel = $('engsel');
 function watchEngine() { clearInterval(pkgPoll); pkgPoll = setInterval(async () => { const st = await pkgStatus(); showPkg(st); if (st && !st.model_busy && !st.busy) clearInterval(pkgPoll); }, 2500); }
+const EGRP = { vanilla: 'strata', uncensored: 'unbound', narrative: 'unbound' };
 engsel.onchange = async () => {
   updateEngDesc();
   const which = engsel.value;
   if (which === liveEngine) return;
-  if (!confirm('Switch engine to ' + (which.charAt(0).toUpperCase() + which.slice(1)) + '? The model reloads \u2014 about 30 to 60 seconds, and chat is unavailable until it is live.')) { if (liveEngine) { engsel.value = liveEngine; updateEngDesc(); } return; }
+  // Uncensored and Narrative share one running model, so switching between them is instant.
+  const instant = liveEngine && EGRP[which] === EGRP[liveEngine];
+  if (!instant && !confirm('Switch engine to ' + (which.charAt(0).toUpperCase() + which.slice(1)) + '? The model reloads \u2014 about 30 to 60 seconds, and chat is unavailable until it is live.')) { if (liveEngine) { engsel.value = liveEngine; updateEngDesc(); } return; }
   engSwitching = which;
   try { await api('/engine', { method: 'POST', body: JSON.stringify({ engine: which }) }); } catch {}
-  showPkg(await pkgStatus()); watchEngine();
+  showPkg(await pkgStatus()); if (!instant) watchEngine();
 };
 document.addEventListener('pointerdown', e => {
   if (!panel.classList.contains('open')) return;
   if (panel.contains(e.target) || gear.contains(e.target)) return;
   panel.classList.remove('open'); gear.setAttribute('aria-expanded', false);
 }, true);
+// ---- chat title: inferred from the first message, always manually editable
+async function inferTitle(c, firstMsg) {
+  try {
+    const r = await api('/v1/chat/completions', { method: 'POST', body: JSON.stringify({
+      model: 'x', stream: false, web_search: false,
+      chat_template_kwargs: { enable_thinking: false, reasoning_effort: 'off' },
+      max_tokens: 24, temperature: 0.2,
+      messages: [{ role: 'user', content: 'Give a short plain title (3 to 6 words, no quotes, no trailing punctuation) for a chat that begins with this message:\n\n' + firstMsg.slice(0, 600) }] }) });
+    if (!r.ok) return;
+    const j = await r.json();
+    let t = (((j.choices || [])[0] || {}).message || {}).content || '';
+    t = (t.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n').map(s => s.trim()).filter(Boolean)[0] || '')
+          .replace(/^["'\s]+|["'.\s]+$/g, '').slice(0, 60);
+    if (t && !c.titleManual) { c.title = t; if (c === chat) $('title').textContent = t; save(c); if (drawer.classList.contains('open')) showList(); }
+  } catch {}
+}
+$('title').onclick = () => {
+  if (!chat) return;
+  const t = prompt('Chat title:', chat.title || '');
+  if (t === null) return;
+  chat.title = t.trim(); chat.titleManual = true;
+  $('title').textContent = chat.title || 'New chat';
+  save(chat);
+};
 if (voice.checked) voice.onchange();
 </script>
 </body>
