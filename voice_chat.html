@@ -9,10 +9,13 @@
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="manifest" href="/manifest.json">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
+  @font-face { font-family:"Plex"; src:url("/fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2"); font-weight:400; font-style:normal; font-display:swap; }
+  @font-face { font-family:"Plex"; src:url("/fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2"); font-weight:500; font-style:normal; font-display:swap; }
+  @font-face { font-family:"Plex"; src:url("/fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2"); font-weight:600; font-style:normal; font-display:swap; }
+  @font-face { font-family:"Serif4"; src:url("/fonts/source-serif-4-latin-400-normal.woff2") format("woff2"); font-weight:400; font-style:normal; font-display:swap; }
+  @font-face { font-family:"Serif4"; src:url("/fonts/source-serif-4-latin-400-italic.woff2") format("woff2"); font-weight:400; font-style:italic; font-display:swap; }
+  @font-face { font-family:"Serif4"; src:url("/fonts/source-serif-4-latin-600-normal.woff2") format("woff2"); font-weight:600; font-style:normal; font-display:swap; }
   :root {
     color-scheme: dark;
     --bg:#131312; --paper:#1b1b19; --fg:#eceae5; --soft:#aaa69e; --dim:#77746d;
@@ -20,7 +23,7 @@
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); overscroll-behavior:none;
-    font:16.5px/1.45 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing:antialiased; }
+    font:16.5px/1.45 "Plex", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing:antialiased; }
   body { display:flex; flex-direction:column; }
   button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
   svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; display:block; }
@@ -77,11 +80,23 @@
   .m { margin:0 0 14px; white-space:pre-wrap; overflow-wrap:anywhere; }
   .a strong { font-weight:600; }
   .a code { font:14px/1.4 ui-monospace, Consolas, monospace; background:var(--tint); padding:1px 4px; border-radius:3px; }
+  .a a { color:inherit; text-decoration:underline; text-decoration-color:var(--dim); text-underline-offset:2px; }
+  .a .h { display:block; font-size:1.06em; margin:10px 0 2px; }
+  .a .cb { position:relative; }
+  .a .cbcopy { position:absolute; top:7px; right:7px; font-size:12px; color:var(--dim); padding:3px 7px; border-radius:4px; background:var(--paper); }
+  .a .cbcopy:hover, .a .cbcopy:active { color:var(--fg); }
   .a pre { font:13.5px/1.4 ui-monospace, Consolas, monospace; background:var(--paper); border:1px solid var(--line); padding:10px 12px; border-radius:6px; overflow-x:auto; margin:6px 0; white-space:pre; }
   .u { width:fit-content; max-width:82%; margin-right:0 !important; background:var(--tint); padding:7px 13px; border-radius:14px 14px 4px 14px; color:var(--fg); }
-  .a { color:var(--fg); }
+  .a { color:var(--fg); font-family:"Serif4", Georgia, serif; font-size:17px; line-height:1.55; }
+  .a .thought, .a .acts, .m.a.info { font-family:"Plex", system-ui, sans-serif; }
   .acts { display:flex; gap:2px; margin-top:-10px !important; margin-bottom:14px !important; }
   .acts .act:first-child { margin-left:-8px; }
+  a.dl { color:inherit; text-decoration:underline; text-underline-offset:2px; }
+  .acts.u-acts { justify-content:flex-end; margin-top:4px !important; margin-bottom:16px !important; }
+  .acts.u-acts .act:first-child { margin-left:0; }
+  .acts.u-acts .act:last-child { margin-right:-8px; }
+  :focus-visible { outline:1px solid var(--soft); outline-offset:2px; }
+  #title[contenteditable="true"], #title[contenteditable="plaintext-only"] { color:var(--fg); text-overflow:clip; outline:none; border-bottom:1px solid var(--dim); }
   .act { width:32px; height:32px; display:grid; place-items:center; color:var(--dim); border-radius:6px; }
   .act svg { width:17px; height:17px; }
   .act:hover, .act:active { color:var(--fg); background:var(--tint); }
@@ -92,6 +107,13 @@
 
   #status { height:22px; padding:0 20px; font-size:12.5px; color:var(--dim); flex:none; overflow:hidden; white-space:nowrap; text-align:center; }
   #status.rec { color:var(--rec); }
+  #status.think { text-align:left; }
+  #status .sw-l { display:block; max-width:680px; margin:0 auto; }
+  .spin { display:inline-block; width:1em; text-align:center; color:var(--acc); font-size:15px; line-height:22px; vertical-align:top; }
+  .spin::before { content:"\00B7"; animation:spin 1.2s steps(1) infinite, breathe 1.2s ease-in-out infinite; display:inline-block; }
+  @keyframes spin { 0% { content:"\00B7"; } 16% { content:"\2722"; } 33% { content:"\2733"; } 50% { content:"\2736"; } 66% { content:"\273B"; } 83% { content:"\273D"; } }
+  @keyframes breathe { 0%, 100% { transform:scale(.85); opacity:.75; } 50% { transform:scale(1.1); opacity:1; } }
+  @media (prefers-reduced-motion:reduce) { .spin::before { animation:none; content:"\2733"; } }
   form { padding:2px 12px calc(12px + env(safe-area-inset-bottom)); flex:none; }
   .bar { display:flex; align-items:flex-end; gap:4px; max-width:704px; margin:0 auto; background:var(--paper); border:1px solid var(--line); border-radius:22px; padding:5px; }
   .bar:focus-within { border-color:#3d3c38; }
@@ -135,7 +157,6 @@
   .aci .k { font:13px ui-monospace, Consolas, monospace; color:var(--acc); flex:none; }
   .aci .d { color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .ac-h .ac-note { float:right; color:var(--dim); font-size:11px; font-weight:400; letter-spacing:0; text-transform:none; }
-  .u-acts { margin-top:4px !important; margin-bottom:16px !important; justify-content:flex-end; }
   .svc { display:flex; align-items:center; gap:8px; }
   .svc-dot { width:8px; height:8px; border-radius:50%; background:#4a4a45; flex:none; }
   .svc-dot.on { background:#5fa463; }
@@ -146,6 +167,27 @@
   .subrow { padding:0 0 10px; }
   .engdesc { color:var(--dim); font-size:13px; line-height:1.4; }
   #pnote { display:block; margin-top:6px; line-height:1.4; }
+  #attach { color:var(--soft); }
+  #atts { max-width:704px; margin:0 auto; display:flex; flex-wrap:wrap; gap:6px; }
+  #atts:not(:empty) { margin-bottom:6px; }
+  .chip { display:flex; align-items:center; gap:6px; max-width:100%; font-size:13px; color:var(--fg); background:var(--paper); border:1px solid var(--line); border-radius:6px; padding:4px 4px 4px 9px; }
+  .chip .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:220px; }
+  .chip .s { color:var(--dim); font-size:12px; white-space:nowrap; }
+  .chip.bad .s { color:var(--rec); }
+  .chip button { width:22px; height:22px; display:grid; place-items:center; color:var(--dim); }
+  .chip button svg { width:13px; height:13px; }
+  .u .fl { display:block; margin-top:6px; padding-top:6px; border-top:1px solid var(--line); font-size:13px; color:var(--soft); white-space:normal; }
+  .u .fl a { color:inherit; display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  body.drop #f .bar { border-color:var(--acc); }
+  .dlg { position:fixed; inset:0; z-index:40; background:rgba(0,0,0,.55); display:flex; align-items:flex-end; justify-content:center; padding:16px 16px calc(16px + env(safe-area-inset-bottom)); }
+  @media (min-width:640px) { .dlg { align-items:center; } }
+  .dlg-b { width:min(100%, 420px); background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:18px 18px 14px; }
+  .dlg-b p { margin:0 0 14px; font-size:15px; line-height:1.45; color:var(--fg); }
+  .dlg-b input { width:100%; font:inherit; font-size:16px; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:9px 10px; margin:0 0 14px; outline:none; }
+  .dlg-b input:focus { border-color:var(--soft); }
+  .dlg-r { display:flex; justify-content:flex-end; gap:8px; }
+  .dlg-r .prev { padding:8px 16px; }
+  .dlg-o.danger { color:#fff; background:var(--rec); border-color:var(--rec); }
 </style>
 </head>
 <body>
@@ -155,9 +197,6 @@
   </button>
   <h1 id="title">New chat</h1>
   <div id="estat" title="Engine status"><span class="d"></span><span class="L">·</span></div>
-  <button class="ib" id="new" type="button" aria-label="New chat">
-    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-  </button>
   <button class="ib" id="gear" type="button" aria-label="Settings" aria-expanded="false">
     <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><path d="M14 4.5v5M8 14.5v5"/></svg>
   </button>
@@ -194,8 +233,7 @@
     <div class="row"><label for="voicebtn">Voice service<small>Text to speech. Off by default to save compute.</small></label><span class="svc"><span class="svc-dot" id="voicedot"></span><button type="button" id="voicebtn" class="prev">Start</button></span></div>
     <div class="row"><label for="speechbtn">Speech service<small>Microphone transcription.</small></label><span class="svc"><span class="svc-dot" id="speechdot"></span><button type="button" id="speechbtn" class="prev">Start</button></span></div>
     <div class="row"><label>AI package<small id="pkgst">Checking</small></label><button type="button" id="pkgbtn" class="prev">Shut down</button></div>
-    <div class="row"><label for="pengsel">System prompt<small>Per engine. Edit and save.</small></label>
-      <select id="pengsel"><option value="vanilla">Vanilla</option><option value="uncensored">Uncensored</option><option value="narrative">Narrative</option></select></div>
+    <div class="row"><label>System prompt<small id="pfor">For the selected engine. Edit and save.</small></label></div>
     <div class="prow"><textarea id="ptext" rows="6" spellcheck="false"></textarea>
       <div class="prow-b"><button type="button" id="psave" class="prev">Save</button><button type="button" id="pload" class="prev">Reload</button><span id="pmsg" class="pmsg"></span></div><small id="pnote" class="pmsg"></small></div>
   </div>
@@ -204,11 +242,16 @@
 <div id="status"></div>
 <form id="f">
   <div id="acpop"></div>
+  <div id="atts"></div>
   <div class="bar">
     <button class="big" id="mic" type="button" aria-label="Talk">
       <svg class="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
       <svg class="i-stop" viewBox="0 0 24 24"><rect x="7.5" y="7.5" width="9" height="9" rx="1" fill="currentColor" stroke="none"/></svg>
     </button>
+    <button class="big" id="attach" type="button" aria-label="Attach files">
+      <svg viewBox="0 0 24 24"><path d="M15.5 7.5l-6.8 6.8a1.75 1.75 0 0 0 2.5 2.5l7.1-7.1a3.5 3.5 0 0 0-5-5L6.2 11.8a5.25 5.25 0 0 0 7.4 7.4l5.9-5.9"/></svg>
+    </button>
+    <input type="file" id="fpick" multiple hidden>
     <textarea id="q" rows="1" placeholder="Ask anything - or /help"></textarea>
     <button class="big" id="go" aria-label="Send">
       <svg class="when-idle" viewBox="0 0 24 24"><path d="M12 18V6M7 11l5-5 5 5"/></svg>
@@ -244,7 +287,7 @@ function fresh() { chat = { id: newId(), title: '', created: Date.now(), updated
 async function save(c = chat) {
   if (!c || !c.messages.length) return;
   c.updated = Date.now();
-  if (!c.title) c.title = c.messages[0].content.replace(/\s+/g, ' ').slice(0, 60);
+  if (!c.title) { const p0 = parseMsg(c.messages[0].content); c.title = (p0.text || (p0.files[0] || {}).name || 'Untitled').replace(/\s+/g, ' ').slice(0, 60); }
   if (c === chat) { store.set('gw.chat', c.id); $('title').textContent = c.title; }
   try { await api('/chats/' + c.id, { method: 'PUT', body: JSON.stringify(c) }); } catch {}
 }
@@ -256,11 +299,12 @@ async function openChat(id) {
   } catch { fresh(); }
 }
 function render() {
+  pendingCut = null;
   log.innerHTML = '';
   $('title').textContent = chat.title || 'New chat';
   for (const m of chat.messages) {
-    const el = add(m.role === 'user' ? 'u' : 'a', m.content);
-    if (m.role === 'user') userActions(el, m.content);   // copy / edit / re-run on reload too (prompts and slash commands)
+    const el = m.role === 'user' ? addUser(m.content) : add('a', m.content);
+    if (m.role === 'user') userActions(el, m.content, m);   // copy / edit / re-run on reload too (prompts and slash commands)
     else sayButton(el, splitThink(m.content).out);
   }
 }
@@ -288,7 +332,7 @@ async function showList() {
     del.type = 'button'; del.className = 'del'; del.setAttribute('aria-label', 'Delete chat');
     del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
     del.onclick = async () => {
-      if (!confirm('Delete "' + (c.title || 'Untitled') + '"?')) return;
+      if (!await ask('Delete "' + (c.title || 'Untitled') + '"?', { ok: 'Delete', danger: true })) return;
       await api('/chats/' + c.id, { method: 'DELETE' });
       if (chat && chat.id === c.id) fresh();
       showList();
@@ -323,8 +367,27 @@ const websearch = $('websearch');
 websearch.checked = store.get('gw.web', '1') === '1';
 websearch.onchange = () => store.set('gw.web', websearch.checked ? '1' : '0');
 
-function askKey() {
-  const k = prompt('API key for this server:', key);
+// in-page dialog in place of the browser's confirm()/prompt(): resolves true/false, or the text (null on cancel)
+function ask(text, { ok = 'OK', cancel = 'Cancel', input = null, danger = false } = {}) {
+  return new Promise(res => {
+    const wrap = document.createElement('div'); wrap.className = 'dlg';
+    wrap.innerHTML = '<div class="dlg-b" role="dialog" aria-modal="true"><p></p>' + (input !== null ? '<input type="text" spellcheck="false">' : '') +
+      '<div class="dlg-r">' + (cancel ? '<button type="button" class="prev dlg-c"></button>' : '') + '<button type="button" class="prev dlg-o"></button></div></div>';
+    wrap.querySelector('p').textContent = text;
+    const inp = wrap.querySelector('input'), bo = wrap.querySelector('.dlg-o'), bc = wrap.querySelector('.dlg-c');
+    bo.textContent = ok; if (danger) bo.classList.add('danger'); if (bc) bc.textContent = cancel;
+    if (inp) inp.value = input;
+    const end = v => { wrap.remove(); document.removeEventListener('keydown', kd, true); res(v); };
+    const kd = e => { if (e.key === 'Escape' && cancel) { e.preventDefault(); end(inp ? null : false); } else if (e.key === 'Enter') { e.preventDefault(); bo.click(); } };
+    bo.onclick = () => end(inp ? inp.value : true);
+    if (bc) bc.onclick = () => end(inp ? null : false);
+    wrap.onclick = e => { if (e.target === wrap && cancel) end(inp ? null : false); };
+    document.addEventListener('keydown', kd, true);
+    document.body.appendChild(wrap); (inp || bo).focus(); if (inp) inp.select();
+  });
+}
+async function askKey() {
+  const k = await ask('API key for this server:', { input: key || '', cancel: key ? 'Cancel' : '' });
   if (k !== null) { key = k.trim(); store.set('gw.key', key); }
 }
 if (!key) askKey();
@@ -430,7 +493,23 @@ function cachedWav(text) {
 }
 
 // light markdown for replies: code blocks, inline code, bold, italics, bullets
+// unfenced ASCII art (runs of 3+ symbol-heavy lines) gets a code block so it stays monospaced
+function fenceArt(t) {
+  const L = t.split('\n'), out = []; let fence = false, run = [];
+  const art = l => { if (/^\s*\|.*\|\s*$/.test(l)) return false;   // markdown tables stay tables
+    const v = l.replace(/\s/g, ''); if (v.length < 2) return l.trim() === '' ? null : false;
+    const sym = v.replace(/[A-Za-z0-9]/g, '').length; return sym / v.length > 0.45 || (/ {3,}/.test(l.trim()) && sym / v.length > 0.25); };
+  const flush = () => { const n = run.filter(x => x.trim()).length; if (n >= 3) out.push('```', ...run, '```'); else out.push(...run); run = []; };
+  for (const l of L) {
+    if (/^\s*```/.test(l)) { flush(); fence = !fence; out.push(l); continue; }
+    if (fence) { out.push(l); continue; }
+    const a = art(l);
+    if (a === true || (a === null && run.length)) run.push(l); else { flush(); out.push(l); }
+  }
+  flush(); return out.join('\n');
+}
 function md(t) {
+  t = fenceArt(t);
   const esc = x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
   const tables = str => {
@@ -447,14 +526,18 @@ function md(t) {
     return out.join('\n');
   };
   return t.split(/(```[\s\S]*?(?:```|$))/).map((part, i) => {
-    if (i % 2) return '<pre>' + esc(part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '')) + '</pre>';
+    if (i % 2) return '<div class="cb"><button type="button" class="cbcopy" aria-label="Copy code">Copy</button><pre>' + esc(part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '').replace(/\n$/, '')) + '</pre></div>';
     return tables(esc(part))
+      .replace(/(^|[\s(])(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+      .replace(/\[([^\]\n]+)\]\(\/file\?p=([^)\s]+)\)/g, (m, n, r) => '<a href="#" class="dl" data-rel="' + r + '">' + n + '</a>')   // files the agent made
       .replace(/`([^`\n]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>')
-      .replace(/^#{1,6}\s+(.*)$/gm, '<strong>$1</strong>')
+      .replace(/^#{1,6}\s+(.*)(\n|$)/gm, '<strong class="h">$1</strong>')
       .replace(/^\s*[-*]\s+/gm, '\u2022 ');
-  }).join('');
+  }).join('')
+    .replace(/\n?(<div class="cb">|<table>)/g, '$1')             // no blank gap around blocks (parent keeps newlines)
+    .replace(/(<\/pre><\/div>|<\/table>)\n?/g, '$1').trim();
 }
 function splitThink(t) {
   let thought = '', out = (t || '');
@@ -468,6 +551,19 @@ function replyHTML(text) {
   let h = '';
   if (p.thought) h += '<details class="thought"><summary><span class="wdot"></span>Thought process</summary><div class="tc">' + md(p.thought) + '</div></details>';
   return h + '<div class="out">' + md(p.out) + '</div>';
+}
+// update a streaming reply in place: the thought box is kept, so taps to open it stick
+function renderInto(el, text) {
+  const p = splitThink(text);
+  let th = el.querySelector(':scope > .thought'), out = el.querySelector(':scope > .out');
+  if (!out) { el.innerHTML = replyHTML(text); return; }
+  if (p.thought && !th) {
+    th = document.createElement('details'); th.className = 'thought';
+    th.innerHTML = '<summary><span class="wdot"></span>Thought process</summary><div class="tc"></div>';
+    el.insertBefore(th, out);
+  }
+  if (th) th.querySelector('.tc').innerHTML = md(p.thought);
+  out.innerHTML = md(p.out);
 }
 function add(cls, text) {
   const d = document.createElement('div');
@@ -500,40 +596,127 @@ function sayButton(el, text) {
     catch { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
     b.innerHTML = ICONS.done; setTimeout(() => { b.innerHTML = ICONS.copy; }, 1400);
   });
-  mk('save', 'Download audio', async b => {
-    b.innerHTML = ICONS.wait; b.disabled = true;
-    try {
-      let blob = cachedWav(text);
-      if (!blob) {
-        const r = await api('/tts', { method: 'POST', body: JSON.stringify({ text, voice: vsel.value }) });
-        if (!r.ok) throw new Error(r.status);
-        blob = await r.blob();
-      }
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = (chat && chat.title ? chat.title : 'reply').replace(/[^\w\s-]/g, '').trim().slice(0, 40) + '.wav';
-      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
-    } catch (e) { add('err', 'Could not make the audio: ' + e.message); }
-    finally { b.innerHTML = ICONS.save; b.disabled = false; }
+  mk('save', 'Download reply', () => {
+    const blocks = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map(m => m[1]);
+    const prose = text.replace(/```[\s\S]*?```/g, '').trim();
+    const onlyCode = blocks.length && !prose, body = onlyCode ? blocks.join('\n\n') : text;
+    const blob = new Blob([body], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = (chat && chat.title ? chat.title : 'reply').replace(/[^\w\s-]/g, '').trim().slice(0, 40) + (onlyCode ? '.txt' : '.md');
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   });
-  [0, 2].forEach(i => row.children[i] && row.children[i].classList.add('aud'));
+  row.children[0].classList.add('aud');   // only Play needs the voice server
   el.after(row);
 }
 function splitSentences(t) {
   return (t.match(/[^.!?\n]+(?:[.!?]+["')\]]*|\n+|$)/g) || []).map(s => s.trim()).filter(Boolean);
 }
-function userActions(el, text) {
+// ---- attachments: upload to the PC, documents are read to text there, images go to the model as pictures
+let atts = [];
+const ATT_RE = /\n*<<(file|image) name="([^"]*)" rel="([^"]*)">>(?:\n([\s\S]*?)\n<<\/file>>)?/g;
+function parseMsg(content) {
+  const files = []; let m; ATT_RE.lastIndex = 0;
+  while ((m = ATT_RE.exec(content))) files.push({ kind: m[1] === 'image' ? 'image' : 'doc', name: m[2], rel: m[3], body: m[4] || '' });
+  return { text: content.replace(ATT_RE, '').trim(), files };
+}
+function packMsg(text, list) {
+  let c = text;
+  for (const a of list) {
+    if (a.kind === 'image') c += '\n\n<<image name="' + a.name + '" rel="' + a.rel + '">>';
+    else c += '\n\n<<file name="' + a.name + '" rel="' + a.rel + '">>\n' + (a.body != null ? a.body : (a.text || '(' + (a.note || 'no readable text') + ')') +
+      (a.truncated ? '\n[Only the first part is shown. The full text is in ' + a.textrel + ': read it with read_file and offset.]' : '')) + '\n<</file>>';
+  }
+  return c;
+}
+const ICON_X = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+function renderAtts() {
+  const box = $('atts'); box.innerHTML = '';
+  atts.forEach((a, i) => {
+    const c = document.createElement('div'); c.className = 'chip' + (a.error ? ' bad' : '');
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = a.name;
+    const st = document.createElement('span'); st.className = 's';
+    st.textContent = a.error ? a.error : a.uploading ? 'uploading' : a.kind === 'image' ? 'image' : a.note && !a.chars && a.body == null ? 'not readable' : a.chars ? (a.chars > 999 ? Math.round(a.chars / 1000) + 'k chars' : a.chars + ' chars') : '';
+    const x = document.createElement('button'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + a.name); x.innerHTML = ICON_X;
+    x.onclick = () => { atts.splice(i, 1); renderAtts(); };
+    c.append(n, st, x); box.appendChild(c);
+  });
+}
+async function uploadFiles(files) {
+  for (const f of files) {
+    const a = { name: f.name || 'pasted.png', uploading: true }; atts.push(a); renderAtts();
+    if (f.size > 50 * 1024 * 1024) { a.uploading = false; a.error = 'over 50 MB'; renderAtts(); continue; }
+    try {
+      const r = await api('/upload?name=' + encodeURIComponent(a.name), { method: 'POST', body: f, headers: { 'Content-Type': 'application/octet-stream' } });
+      if (!r.ok) throw new Error(r.status);
+      Object.assign(a, await r.json());
+    } catch (e) { a.error = 'upload failed'; }
+    a.uploading = false; renderAtts();
+  }
+}
+$('attach').onclick = () => $('fpick').click();
+$('fpick').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; uploadFiles(fs); };
+q.addEventListener('paste', e => { const fs = [...(e.clipboardData && e.clipboardData.files || [])]; if (fs.length) { e.preventDefault(); uploadFiles(fs); } });
+document.addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); document.body.classList.add('drop'); } });
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+document.addEventListener('drop', e => { document.body.classList.remove('drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); uploadFiles([...e.dataTransfer.files]); } });
+function addUser(content) {
+  const p = parseMsg(content), el = add('u', p.text);
+  if (p.files.length) {
+    const fl = document.createElement('span'); fl.className = 'fl';
+    for (const f of p.files) { const a = document.createElement('a'); a.href = '#'; a.className = 'dl'; a.dataset.rel = f.rel; a.textContent = f.name; fl.appendChild(a); }
+    el.appendChild(fl);
+  }
+  return el;
+}
+// messages as the model gets them: image markers become real image parts (Unbound engines have vision)
+const imgCache = {};
+async function dataURL(rel) {
+  if (imgCache[rel]) return imgCache[rel];
+  const r = await api('/file?p=' + encodeURIComponent(rel)); if (!r.ok) throw new Error(r.status);
+  const b = await r.blob();
+  return imgCache[rel] = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); });
+}
+async function toWire(msgs) {
+  const out = [];
+  for (const m of msgs) {
+    if (m.role !== 'user' || !m.content.includes('<<image ')) { out.push({ role: m.role, content: m.content }); continue; }
+    const p = parseMsg(m.content), parts = [];
+    const vision = (liveEngine || engsel.value) !== 'vanilla';
+    let txt = m.content.replace(/\n*<<image name="([^"]*)" rel="[^"]*">>/g, (x, n) => '\n[image: ' + n + (vision ? ']' : ' - not shown, the Vanilla engine cannot see images]'));
+    parts.push({ type: 'text', text: txt.trim() || 'See the image.' });
+    if (vision) for (const f of p.files) if (f.kind === 'image') { try { parts.push({ type: 'image_url', image_url: { url: await dataURL(f.rel) } }); } catch {} }
+    out.push({ role: 'user', content: parts.length > 1 ? parts : parts[0].text });
+  }
+  return out;
+}
+
+// cut a user message and everything after it, from the screen and from the chat context
+let pendingCut = null;
+function cutFrom(el, msg) {
+  if (chat) { const i = chat.messages.indexOf(msg); if (i >= 0) chat.messages.splice(i); }
+  while (el && el.parentNode === log) { const n = el.nextSibling; el.remove(); el = n; }
+}
+function userActions(el, content, msg) {
+  const pm = parseMsg(content), text = pm.text;
+  const reattach = () => { atts = pm.files.map(f => ({ ...f })); renderAtts(); };
   const row = document.createElement('div'); row.className = 'acts u-acts';
   const mk = (icon, label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'act'; b.innerHTML = ICONS[icon]; b.title = label; b.setAttribute('aria-label', label); b.onclick = () => fn(b); row.appendChild(b); };
   mk('copy', 'Copy prompt', async b => { try { await navigator.clipboard.writeText(text); } catch {} b.innerHTML = ICONS.done; setTimeout(() => { b.innerHTML = ICONS.copy; }, 1400); });
-  mk('edit', 'Edit prompt', () => { q.value = text; q.focus(); q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; });
-  mk('rerun', 'Re-run prompt', () => { if (busy) return; q.value = text; q.style.height = 'auto'; $('f').requestSubmit(); });
+  mk('edit', 'Edit prompt', () => { if (busy) return; pendingCut = { el, msg }; reattach(); q.value = text; q.focus(); q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; });
+  mk('rerun', 'Re-run prompt', () => { if (busy) return; pendingCut = null; cutFrom(el, msg); reattach(); q.value = text; q.style.height = 'auto'; $('f').requestSubmit(); });
   el.after(row);
 }
 
 // ---- slash commands: shorthand the page/gateway runs without the model
 let lastInfo = null;
 function escHTML(s) { return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+log.addEventListener('click', e => {   // download links to files the agent saved on the PC
+  const cb = e.target.closest('.cbcopy');
+  if (cb) { const t = cb.nextElementSibling.textContent; (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).catch(() => {});
+    cb.textContent = 'Copied'; setTimeout(() => { cb.textContent = 'Copy'; }, 1400); return; }
+  const l = e.target.closest('a.dl'); if (!l) return;
+  e.preventDefault(); downloadRel([decodeURIComponent(l.dataset.rel)]);
+});
 function infoBubble(html) {
   const d = document.createElement('div'); d.className = 'm a info'; d.innerHTML = html;
   log.appendChild(d); stick(); lastInfo = d; return d;
@@ -744,8 +927,8 @@ function acMove(d) {
 }
 
 function startNew() { if (busy) busy.abort(); stopAudio(); closeDrawer(); acClose(); fresh(); q.focus(); }
-$('new').onclick = startNew; $('new2').onclick = startNew;
-q.addEventListener('input', () => { q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; acRender(); });
+$('new2').onclick = startNew;
+q.addEventListener('input', () => { if (!q.value.trim()) pendingCut = null; q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; acRender(); });
 q.addEventListener('keydown', e => {
   const open = acpop.classList.contains('open') && acItems.length;
   if (open) {
@@ -765,23 +948,29 @@ $('f').onsubmit = async e => {
   if (hands.checked && !mon) startMonitor();
   if (busy) { busy.abort(); stopAudio(); return; }
   const text = q.value.trim();
-  if (!text) return;
-  if (text[0] === '/') {
+  if (atts.some(a => a.uploading)) { infoBubble('Wait for the upload to finish.'); return; }
+  if (!text && !atts.length) return;
+  if (pendingCut) { const c = pendingCut; pendingCut = null; if (c.msg && chat && chat.messages.includes(c.msg)) cutFrom(c.el, c.msg); }   // edited prompt replaces the original and what followed
+  if (text && text[0] === '/') {
     q.value = ''; q.style.height = 'auto'; acClose();
     if (!chat) fresh();
     const conv = chat;
-    const uel = add('u', text); userActions(uel, text);   // echo the command into history: copy / edit / re-run
-    conv.messages.push({ role: 'user', content: text });
+    const um = { role: 'user', content: text };
+    const uel = add('u', text); userActions(uel, text, um);   // echo the command into history: copy / edit / re-run
+    conv.messages.push(um);
     save(conv);
     await handleSlash(text);
     return;
   }
   q.value = ''; q.style.height = 'auto'; acClose();
   stopAudio();
-  const uel = add('u', text); userActions(uel, text);
   if (!chat) fresh();
+  const sendable = atts.filter(a => !a.error);
+  const um = { role:'user', content: packMsg(text, sendable) };
+  atts = []; renderAtts();
+  const uel = addUser(um.content); userActions(uel, um.content, um);
   const conv = chat, hist = conv.messages;   // a reply always lands in the chat it was asked in
-  hist.push({ role:'user', content:text });
+  hist.push(um);
   const el = add('a', '');
   let full = '', pending = '', said = 0, webUsed = false;
   const take = { voice: vsel.value, parts: [], n: 0, total: 0 };
@@ -794,7 +983,7 @@ $('f').onsubmit = async e => {
       body: JSON.stringify({ model:'qwen4-35b-a3b', stream:true,
         web_search: websearch.checked,
         chat_template_kwargs: think.checked ? { enable_thinking:true, reasoning_effort:'high' } : { enable_thinking:false, reasoning_effort:'off' },
-        messages: usectx.checked ? hist.slice(-40) : [hist[hist.length - 1]] })
+        messages: await toWire(usectx.checked ? hist.slice(-40) : [hist[hist.length - 1]]) })
     });
     if (r.status === 401) { el.className = 'm err'; el.textContent = 'The key was refused.'; hist.pop(); askKey(); return; }
     if (!r.ok) throw new Error('server said ' + r.status + ': ' + (await r.text()).slice(0, 300));
@@ -821,7 +1010,7 @@ $('f').onsubmit = async e => {
         if (!piece) continue;
         full += piece; pending += piece;
         const was = nearBottom();
-        el.innerHTML = replyHTML(full);
+        renderInto(el, full);
         if (webUsed) { const th = el.querySelector('.thought'); if (th) th.classList.add('web'); }
         if (was) stick();
         if (voice.checked) {
@@ -840,7 +1029,7 @@ $('f').onsubmit = async e => {
     hist.push({ role:'assistant', content: full });
     sayButton(el, splitThink(full).out);
     save(conv);
-    if (!conv.titleManual && conv.messages.length <= 2) inferTitle(conv, text);
+    if (!conv.titleManual && conv.messages.length <= 2) inferTitle(conv, text || sendable.map(a => a.name).join(', '));
   } catch (err) {
     if (err.name !== 'AbortError') { el.className = 'm err'; el.textContent = String(err.message || err); hist.pop(); }
     else if (full) { hist.push({ role:'assistant', content: full }); sayButton(el, splitThink(full).out); save(conv); }
@@ -861,12 +1050,16 @@ function setMic() {
   const talking = speaking();
   mic.dataset.state = mode === 'rec' ? 'rec' : mode === 'stt' ? 'stt' : talking ? 'speak' : 'idle';
   const st = $('status');
-  st.className = mode === 'rec' ? 'rec' : '';
-  st.textContent = mode === 'rec' ? 'Listening. Pause or tap to send.'
+  const txt = mode === 'rec' ? 'Listening. Pause or tap to send.'
     : mode === 'stt' ? 'Transcribing'
-    : talking ? (mon ? 'Answering. Talk to interrupt.' : 'Answering')
+    : talking ? (mon ? '\u0001Talk to interrupt.' : '\u0001')
     : pkgMsg ? pkgMsg
     : mon ? 'Hands-free on' : '';
+  st.className = mode === 'rec' ? 'rec' : txt[0] === '\u0001' ? 'think' : '';
+  if (st.dataset.k === txt) return;              // only touch the DOM on change, so the spinner keeps animating
+  st.dataset.k = txt;
+  if (txt[0] === '\u0001') { st.innerHTML = '<span class="sw-l"><span class="spin" aria-label="Answering"></span></span>'; if (txt.length > 1) st.firstChild.append(' ' + txt.slice(1)); }
+  else st.textContent = txt;
 }
 setInterval(setMic, 250);
 
@@ -1067,7 +1260,7 @@ $('pkgbtn').onclick = async () => {
   const st = await pkgStatus();
   if (!st) return;
   if (st.all || st.busy === 'starting') {
-    if (!confirm('Shut down the model, speech recognizer and voice? The page stays reachable so you can start them again.')) return;
+    if (!await ask('Shut down the model, speech recognizer and voice? The page stays reachable so you can start them again.', { ok: 'Shut down', danger: true })) return;
     interrupt(); if (mon) { hands.checked = false; store.set('gw.hands', '0'); stopMonitor(); }
     await api('/stop', { method: 'POST' }); showPkg({ ...st, busy: 'stopping' });
   } else {
@@ -1085,34 +1278,34 @@ function selTab(sys) {
   $('tab-chat').hidden = sys; $('tab-system').hidden = !sys;
   $('tab-b-chat').setAttribute('aria-selected', !sys);
   $('tab-b-sys').setAttribute('aria-selected', sys);
-  if (sys) { pkgStatus().then(showPkg); pengsel.value = liveEngine || engsel.value || 'vanilla'; loadPrompt(); }
+  if (sys) { pkgStatus().then(showPkg); loadPrompt(); }
 }
 $('tab-b-chat').onclick = () => selTab(false);
 $('tab-b-sys').onclick = () => selTab(true);
 $('voicebtn').onclick = async () => { const st = await pkgStatus(); if (!st) return; await api('/' + (st.parts.voice ? 'stop' : 'start'), { method: 'POST', body: JSON.stringify({ part: 'voice' }) }); pollSoon(); };
 $('speechbtn').onclick = async () => { const st = await pkgStatus(); if (!st) return; await api('/' + (st.parts.speech ? 'stop' : 'start'), { method: 'POST', body: JSON.stringify({ part: 'speech' }) }); pollSoon(); };
-const pengsel = $('pengsel'), ptext = $('ptext');
+const ptext = $('ptext');
+const pengsel = { get value() { return engsel.value || 'vanilla'; } };   // the prompt editor always follows the engine picker
 const ENGDESC = {
   vanilla: 'Stock model. Most accurate and best-behaved for everyday tasks.',
   uncensored: 'Abliterated. Answers anything, strong general ability, few refusals.',
   narrative: 'Storytelling specialist. Vivid, controlled prose and roleplay.'
 };
 function updateEngDesc() { const e = $('engdesc'); if (e) e.textContent = ENGDESC[engsel.value] || ''; }
-function updatePNote() { const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'Storytelling engine: it honors this system prompt, but keep it light - heavy rules can flatten the prose.' : ''; }
+function updatePNote() { const f = $('pfor'); if (f) f.textContent = 'For ' + engsel.value.charAt(0).toUpperCase() + engsel.value.slice(1) + '. Edit and save.'; const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'Storytelling engine: it honors this system prompt, but keep it light - heavy rules can flatten the prose.' : ''; }
 async function loadPrompt() { updatePNote(); try { const r = await api('/prompt?engine=' + pengsel.value); if (r.ok) { const j = await r.json(); ptext.value = j.text || ''; } } catch {} }
-pengsel.onchange = loadPrompt;
 $('pload').onclick = loadPrompt;
 $('psave').onclick = async () => { try { const r = await api('/prompt', { method: 'POST', body: JSON.stringify({ engine: pengsel.value, text: ptext.value }) }); $('pmsg').textContent = r.ok ? 'Saved' : 'Failed'; } catch { $('pmsg').textContent = 'Failed'; } setTimeout(() => { $('pmsg').textContent = ''; }, 1600); };
 const engsel = $('engsel');
 function watchEngine() { clearInterval(pkgPoll); pkgPoll = setInterval(async () => { const st = await pkgStatus(); showPkg(st); if (st && !st.model_busy && !st.busy) clearInterval(pkgPoll); }, 2500); }
 const EGRP = { vanilla: 'strata', uncensored: 'unbound', narrative: 'unbound' };
 engsel.onchange = async () => {
-  updateEngDesc();
+  updateEngDesc(); loadPrompt();
   const which = engsel.value;
   if (which === liveEngine) return;
   // Uncensored and Narrative share one running model, so switching between them is instant.
   const instant = liveEngine && EGRP[which] === EGRP[liveEngine];
-  if (!instant && !confirm('Switch engine to ' + (which.charAt(0).toUpperCase() + which.slice(1)) + '? The model reloads - about 30 to 60 seconds, and chat is unavailable until it is live.')) { if (liveEngine) { engsel.value = liveEngine; updateEngDesc(); } return; }
+  if (!instant && !await ask('Switch engine to ' + (which.charAt(0).toUpperCase() + which.slice(1)) + '? The model reloads - about 30 to 60 seconds, and chat is unavailable until it is live.', { ok: 'Switch' })) { if (liveEngine) { engsel.value = liveEngine; updateEngDesc(); loadPrompt(); } return; }
   engSwitching = which;
   try { await api('/engine', { method: 'POST', body: JSON.stringify({ engine: which }) }); } catch {}
   showPkg(await pkgStatus()); if (!instant) watchEngine();
@@ -1138,13 +1331,18 @@ async function inferTitle(c, firstMsg) {
     if (t && !c.titleManual) { c.title = t; if (c === chat) $('title').textContent = t; save(c); if (drawer.classList.contains('open')) showList(); }
   } catch {}
 }
-$('title').onclick = () => {
-  if (!chat) return;
-  const t = prompt('Chat title:', chat.title || '');
-  if (t === null) return;
-  chat.title = t.trim(); chat.titleManual = true;
-  $('title').textContent = chat.title || 'New chat';
-  save(chat);
+$('title').onclick = () => {   // edit the title in place; Enter or tapping away saves, Esc cancels
+  const h = $('title'); if (!chat || h.isContentEditable) return;
+  const before = chat.title || '';
+  h.contentEditable = 'plaintext-only'; if (h.contentEditable !== 'plaintext-only') h.contentEditable = 'true';
+  h.textContent = before; h.focus(); getSelection().selectAllChildren(h);
+  const done = keep => {
+    h.onblur = h.onkeydown = null; h.contentEditable = 'false';
+    if (keep) { const t = h.textContent.replace(/\s+/g, ' ').trim().slice(0, 80); if (t !== before) { chat.title = t; chat.titleManual = true; save(chat); } }
+    h.textContent = chat.title || 'New chat';
+  };
+  h.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); h.blur(); } else if (e.key === 'Escape') { done(false); } };
+  h.onblur = () => done(true);
 };
 if (voice.checked) voice.onchange();
 </script>

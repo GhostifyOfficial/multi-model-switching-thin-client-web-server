@@ -143,7 +143,7 @@ def _safe_under_root(path):
     return full, base
 
 
-def tool_read_file(path="", **k):
+def tool_read_file(path="", offset=0, **k):
     full, base = _safe_under_root(path)
     if full is None:
         return "Path is outside the allowed folder (%s)." % AGENT_ROOT
@@ -155,18 +155,196 @@ def tool_read_file(path="", **k):
     if not os.path.isfile(full):
         return "No such file under the allowed folder: %s" % path
     try:
-        return open(full, encoding="utf-8", errors="replace").read()[:6000]
+        txt = open(full, encoding="utf-8", errors="replace").read()
+        o = max(0, int(offset or 0)); part = txt[o:o + 6000]
+        if o + 6000 < len(txt):
+            part += "\n[...%d more characters. Call read_file again with offset=%d]" % (len(txt) - o - 6000, o + 6000)
+        return part
     except OSError as e:
         return "Read error: %s" % e
 
 
-AGENT_FUNCS = {"get_datetime": tool_get_datetime, "calculator": tool_calculator, "read_file": tool_read_file}
+def _docx_bytes(text):
+    """Markdown-ish text -> minimal .docx (headings, bullets, numbered lines, bold). No extra packages."""
+    import io, zipfile
+    from xml.sax.saxutils import escape as X
+    def runs(t):
+        out = []
+        for i, part in enumerate(re.split(r"\*\*(.+?)\*\*", t)):
+            if part:
+                b = "<w:rPr><w:b/></w:rPr>" if i % 2 else ""
+                out.append('<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (b, X(part)))
+        return "".join(out)
+    paras = []
+    for line in text.replace("\r", "").split("\n"):
+        m = re.match(r"^(#{1,3})\s+(.*)", line)
+        if m:
+            paras.append('<w:p><w:pPr><w:pStyle w:val="Heading%d"/></w:pPr>%s</w:p>' % (len(m.group(1)), runs(m.group(2))))
+        elif re.match(r"^\s*[-*]\s+", line):
+            paras.append('<w:p><w:pPr><w:ind w:left="360" w:hanging="240"/></w:pPr>%s</w:p>' % runs("\u2022 " + re.sub(r"^\s*[-*]\s+", "", line)))
+        else:
+            paras.append("<w:p>%s</w:p>" % runs(line))
+    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document %s><w:body>%s'
+           '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '
+           'w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>') % (W, "".join(paras))
+    hs = "".join('<w:style w:type="paragraph" w:styleId="Heading%d"><w:name w:val="heading %d"/><w:basedOn w:val="Normal"/>'
+                 '<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/></w:pPr><w:rPr><w:b/><w:sz w:val="%d"/></w:rPr></w:style>'
+                 % (i, i, sz) for i, sz in ((1, 36), (2, 30), (3, 26)))
+    styles = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles %s><w:docDefaults><w:rPrDefault><w:rPr>'
+              '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>'
+              '<w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+              '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>%s</w:styles>') % (W, hs)
+    R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+                   '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                   '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')
+        z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="%s/officeDocument" Target="word/document.xml"/></Relationships>' % R)
+        z.writestr("word/_rels/document.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="%s/styles" Target="styles.xml"/></Relationships>' % R)
+        z.writestr("word/document.xml", doc)
+        z.writestr("word/styles.xml", styles)
+    return buf.getvalue()
+
+
+IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+TEXT_EXT = (".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".log", ".py", ".js", ".ts",
+            ".html", ".htm", ".css", ".c", ".cpp", ".h", ".java", ".rs", ".go", ".sh", ".bat", ".ps1", ".sql", ".srt", ".toml")
+
+
+def _xml_text(xml, para_tag):
+    xml = re.sub(r"<%s[ >/]" % para_tag, "\n\\g<0>", xml)
+    xml = re.sub(r"<w:tab/>|<a:tab/>", "\t", xml)
+    t = re.sub(r"<[^>]+>", "", xml)
+    import html as _h
+    return _h.unescape(re.sub(r"\n{3,}", "\n\n", t)).strip()
+
+
+def extract_text(path):
+    """Readable text from an uploaded document. Returns (text, note)."""
+    import zipfile
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        if ext in TEXT_EXT:
+            t = open(path, encoding="utf-8", errors="replace").read()
+            if ext in (".html", ".htm"):
+                import html as _h
+                t = _h.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", "", t)))
+                t = re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n\n", t))
+            return t, ""
+        if ext == ".docx":
+            with zipfile.ZipFile(path) as z:
+                return _xml_text(z.read("word/document.xml").decode("utf-8", "replace"), "w:p"), ""
+        if ext == ".pptx":
+            with zipfile.ZipFile(path) as z:
+                names = sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                               key=lambda n: int(re.findall(r"\d+", n)[-1]))
+                return "\n\n".join("[Slide %d]\n%s" % (i + 1, _xml_text(z.read(n).decode("utf-8", "replace"), "a:p"))
+                                   for i, n in enumerate(names)), ""
+        if ext == ".xlsx":
+            with zipfile.ZipFile(path) as z:
+                ss = []
+                if "xl/sharedStrings.xml" in z.namelist():
+                    ss = [_xml_text(si, "w:none") for si in re.findall(r"<si>(.*?)</si>",
+                          z.read("xl/sharedStrings.xml").decode("utf-8", "replace"), re.S)]
+                out = []
+                sheets = sorted(n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
+                for n in sheets:
+                    out.append("[%s]" % os.path.basename(n)[:-4])
+                    for row in re.findall(r"<row[^>]*>(.*?)</row>", z.read(n).decode("utf-8", "replace"), re.S):
+                        cells = []
+                        for attrs, body in re.findall(r"<c([^>]*?)(?:/>|>(.*?)</c>)", row, re.S):
+                            v = re.search(r"<v>(.*?)</v>", body or "") or re.search(r"<t[^>]*>(.*?)</t>", body or "")
+                            v = v.group(1) if v else ""
+                            if 't="s"' in attrs and v.isdigit() and int(v) < len(ss):
+                                v = ss[int(v)]
+                            cells.append(v)
+                        out.append(",".join(cells))
+                return "\n".join(out), ""
+        if ext == ".pdf":
+            try:
+                from pypdf import PdfReader
+            except ImportError:
+                return "", "PDF reading needs pypdf on the PC (pip install pypdf)."
+            r = PdfReader(path)
+            t = "\n\n".join("[Page %d]\n%s" % (i + 1, (pg.extract_text() or "").strip()) for i, pg in enumerate(r.pages))
+            return t, ("" if re.sub(r"\[Page \d+\]|\s", "", t) else "No text layer found (scanned PDF?).")
+        if ext == ".epub":
+            with zipfile.ZipFile(path) as z:
+                parts = [n for n in z.namelist() if n.lower().endswith((".xhtml", ".html", ".htm"))]
+                import html as _h
+                return "\n\n".join(_h.unescape(re.sub(r"<[^>]+>", "", re.sub(r"(?i)</p>|<br\s*/?>", "\n", z.read(n).decode("utf-8", "replace"))))
+                                   for n in sorted(parts)).strip(), ""
+    except Exception as e:
+        return "", "Could not read this file: %s" % e
+    return "", "This file type is stored but not read as text."
+
+
+def save_upload(name, data):
+    name = re.sub(r"[^\w.-]+", "-", os.path.basename(name or "file")).strip("-.") or "file"
+    full, base = _safe_under_root("uploads")
+    os.makedirs(full, exist_ok=True)
+    stem, ext = os.path.splitext(name)
+    final, i = name, 2
+    while os.path.exists(os.path.join(full, final)):
+        final = "%s-%d%s" % (stem, i, ext); i += 1
+    path = os.path.join(full, final)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    rel = "uploads/" + final
+    if ext.lower() in IMG_EXT:
+        return {"name": final, "rel": rel, "kind": "image", "bytes": len(data)}
+    text, note = extract_text(path)
+    resp = {"name": final, "rel": rel, "kind": "doc", "bytes": len(data), "chars": len(text), "note": note}
+    if text:
+        with open(path + ".txt", "w", encoding="utf-8") as fh:
+            fh.write(text)
+        resp["text"] = text[:24000]
+        resp["truncated"] = len(text) > 24000
+        resp["textrel"] = rel + ".txt"
+    return resp
+
+
+def tool_create_document(filename="", content="", format="", **k):
+    fmt = (format or os.path.splitext(str(filename))[1].lstrip(".") or "md").lower()
+    if fmt == "markdown":
+        fmt = "md"
+    if fmt not in ("md", "txt", "html", "csv", "json", "docx"):
+        return "Unsupported format %r. Use md, txt, html, csv, json or docx." % fmt
+    stem = re.sub(r"[^\w.-]+", "-", os.path.splitext(os.path.basename(str(filename)))[0]).strip() or "document"
+    full, base = _safe_under_root("docs")
+    os.makedirs(full, exist_ok=True)
+    name, i = "%s.%s" % (stem, fmt), 2
+    while os.path.exists(os.path.join(full, name)):
+        name = "%s-%d.%s" % (stem, i, fmt); i += 1
+    path = os.path.join(full, name)
+    data = _docx_bytes(content) if fmt == "docx" else str(content).encode("utf-8")
+    with open(path, "wb") as fh:
+        fh.write(data)
+    rel = "docs/" + name
+    return ("Saved %s (%d bytes) on the PC in agent-files\\docs. Give the user this download link exactly, as a markdown link: "
+            "[%s](/file?p=%s)" % (name, len(data), name, rel.replace(" ", "%20")))
+
+
+AGENT_FUNCS = {"get_datetime": tool_get_datetime, "calculator": tool_calculator, "read_file": tool_read_file,
+               "create_document": tool_create_document}
 AGENT_TOOLS = [
     _fn("get_datetime", "The current local date and time.", {}, []),
     _fn("calculator", "Evaluate an arithmetic expression exactly (+ - * / ** % //). Use for any math.",
         {"expression": {"type": "string"}}, ["expression"]),
-    _fn("read_file", "Read a text file, or list a folder, inside the agent files folder. Give a path relative to it.",
-        {"path": {"type": "string"}}, ["path"]),
+    _fn("read_file", "Read a text file, or list a folder, inside the agent files folder. Give a path relative to it. "
+        "Long files come 6000 characters at a time; pass offset to read on. Uploaded documents are in uploads/ (their text in the .txt next to them).",
+        {"path": {"type": "string"}, "offset": {"type": "integer"}}, ["path"]),
+    _fn("create_document", "Create a document file the user can download: a report, letter, notes, list, table, page. "
+        "Write the full content. Formats: docx (Word), md, txt, html, csv, json. Markdown headings, bullets and **bold** "
+        "carry into docx. Reply with the download link the tool returns.",
+        {"filename": {"type": "string", "description": "file name without folder"},
+         "content": {"type": "string", "description": "the full document text"},
+         "format": {"type": "string", "enum": ["docx", "md", "txt", "html", "csv", "json"]}}, ["filename", "content"]),
 ]
 TOOL_FUNCS = {**WEB_FUNCS, **AGENT_FUNCS}
 TOOLS = WEB_TOOLS + AGENT_TOOLS
@@ -193,6 +371,9 @@ def system_prompt(engine=None) -> str:
 STATIC = {"favicon.ico": ("ai.ico", "image/x-icon"), "icon.svg": ("icon.svg", "image/svg+xml"),
           "icon-180.png": ("icon-180.png", "image/png"), "icon-192.png": ("icon-192.png", "image/png"),
           "icon-512.png": ("icon-512.png", "image/png"), "manifest.json": ("manifest.json", "application/manifest+json")}
+for _f in ("source-serif-4-latin-400-normal", "source-serif-4-latin-400-italic", "source-serif-4-latin-600-normal",
+           "ibm-plex-sans-latin-400-normal", "ibm-plex-sans-latin-500-normal", "ibm-plex-sans-latin-600-normal"):
+    STATIC["fonts/%s.woff2" % _f] = ("fonts/%s.woff2" % _f, "font/woff2")   # local fonts: no Google round trip
 LOGS = os.path.join(HERE, "tools")
 PY315 = r"C:\Users\ghost\AppData\Local\Python\pythoncore-3.15-64\python.exe"
 STRATA_BIN = r"C:\Users\ghost\AppData\Local\Strata\terminal\current\bin\strata.cmd"
@@ -938,6 +1119,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.reply(400, b'{"error":"bad json"}', "application/json")
             return self.reply(200, json.dumps(obscura_command(what)).encode(), "application/json")
+        if self.path.startswith("/upload"):
+            if not self.authed():
+                return
+            from urllib.parse import urlparse, parse_qs
+            nm = (parse_qs(urlparse(self.path).query).get("name") or ["file"])[0]
+            if not data:
+                return self.reply(400, b'{"error":"empty file"}', "application/json")
+            return self.reply(200, json.dumps(save_upload(nm, data)).encode(), "application/json")
         if self.path == "/prompt":
             if not self.authed():
                 return
