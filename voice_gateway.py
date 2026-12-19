@@ -330,8 +330,83 @@ def tool_create_document(filename="", content="", format="", **k):
             "[%s](/file?p=%s)" % (name, len(data), name, rel.replace(" ", "%20")))
 
 
+def ascii_lookup(subject, pick=1):
+    """Hand-drawn ASCII art for a subject from the asciiart.eu archive (online search)."""
+    import urllib.request, urllib.parse, html as _h
+    url = "https://www.asciiart.eu/search?q=" + urllib.parse.quote(str(subject)[:60])
+    page = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120 Safari/537.36"}),
+                                  timeout=25).read().decode("utf-8", "replace")
+    words = [w for w in re.findall(r"[a-z0-9]+", str(subject).lower()) if len(w) > 2]
+    found = []
+    for c in page.split('<div class="card art-card')[1:]:
+        t = re.search(r'data-title="([^"]*)"', c); a = re.search(r'data-artist="([^"]*)"', c)
+        v = re.search(r'data-views="(\d+)"', c); w = re.search(r'data-width="(\d+)"', c)
+        b = re.search(r'class="[^"]*art-card__ascii[^"]*"[^>]*>(.*?)</div>', c, re.S)
+        if not (t and b):
+            continue
+        art = _h.unescape(re.sub(r"<[^>]+>", "", b.group(1))).rstrip()
+        if not art.strip() or (w and int(w.group(1)) > 100):
+            continue
+        title = _h.unescape(t.group(1)).lower()
+        extra = len(re.findall(r"[a-z0-9]+", title)) - sum(wd in title for wd in words)   # fewer unrelated words = closer match
+        score = sum(wd in title for wd in words) * 1000 - extra * 200 + min(int(v.group(1)) if v else 0, 999) // 10
+        found.append((score, _h.unescape(t.group(1)), _h.unescape(a.group(1)) if a else "unknown", art))
+    found.sort(key=lambda x: -x[0])
+    return found, len(found)
+
+
+def tool_ascii_art(subject="", pick=1, text="", image="", font="Standard", width=80, background="light", **k):
+    if subject and not text and not image:
+        try:
+            found, n = ascii_lookup(subject)
+        except Exception as e:
+            return "ASCII archive search failed: %s" % e
+        if not found:
+            return "No hand-drawn ASCII art found for %r. Try a simpler or more common word." % subject
+        i = max(1, min(int(pick or 1), len(found))) - 1
+        sc, title, artist, art = found[i]
+        return ("Show this to the user exactly, inside a code block, then one line naming it: \"%s\" by %s (asciiart.eu). "
+                "%d matches; pick=%d for another.\n```\n%s\n```" % (title, artist, n, i + 2 if i + 1 < n else 1, art))
+    return _ascii_generate(text, image, font, width, background)
+
+
+def _ascii_generate(text="", image="", font="Standard", width=80, background="light", **k):
+    """Online ASCII art via YourASCII (free, no key): banner from text, or picture from an image URL / uploaded file."""
+    import urllib.request, uuid
+    api = "https://yourascii.vercel.app/api/"
+    try:
+        if text and not image:
+            body = json.dumps({"text": str(text)[:100], "font": font or "Standard", "format": "text"}).encode()
+            req = urllib.request.Request(api + "text", data=body, headers={"Content-Type": "application/json"})
+        else:
+            src = str(image or "")
+            if src.startswith("http"):
+                r = urllib.request.urlopen(urllib.request.Request(src, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120 Safari/537.36"}), timeout=20)
+                data, ctype = r.read(), (r.headers.get("Content-Type") or "image/png").split(";")[0]
+                if not ctype.startswith("image/"):
+                    return "That URL is not an image (%s). Give a direct image link." % ctype
+            else:
+                full, base = _safe_under_root(src)
+                if not full or not os.path.isfile(full):
+                    return "No such image under the agent files folder: %s" % src
+                data, ctype = open(full, "rb").read(), "image/" + (os.path.splitext(full)[1].lstrip(".").lower().replace("jpg", "jpeg") or "png")
+            b = uuid.uuid4().hex
+            fields = {"resolution": str(max(20, min(160, int(width or 80)))), "format": "text",
+                      "background": "dark" if str(background).lower() == "dark" else "light"}
+            parts = [("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (b, kk, vv)).encode() for kk, vv in fields.items()]
+            parts.append(("--%s\r\nContent-Disposition: form-data; name=\"image\"; filename=\"img\"\r\nContent-Type: %s\r\n\r\n" % (b, ctype)).encode() + data + b"\r\n")
+            parts.append(("--%s--\r\n" % b).encode())
+            req = urllib.request.Request(api + "convert", data=b"".join(parts), headers={"Content-Type": "multipart/form-data; boundary=" + b})
+        out = urllib.request.urlopen(req, timeout=40).read().decode("utf-8", "replace")
+        if out.lstrip().startswith("{"):
+            return "ASCII service error: " + out[:300]
+        return "Show this to the user exactly, inside a code block:\n```\n" + out.rstrip() + "\n```"
+    except Exception as e:
+        return "ASCII service failed: %s" % e
+
+
 AGENT_FUNCS = {"get_datetime": tool_get_datetime, "calculator": tool_calculator, "read_file": tool_read_file,
-               "create_document": tool_create_document}
+               "create_document": tool_create_document, "ascii_art": tool_ascii_art}
 AGENT_TOOLS = [
     _fn("get_datetime", "The current local date and time.", {}, []),
     _fn("calculator", "Evaluate an arithmetic expression exactly (+ - * / ** % //). Use for any math.",
@@ -345,6 +420,16 @@ AGENT_TOOLS = [
         {"filename": {"type": "string", "description": "file name without folder"},
          "content": {"type": "string", "description": "the full document text"},
          "format": {"type": "string", "enum": ["docx", "md", "txt", "html", "csv", "json"]}}, ["filename", "content"]),
+    _fn("ascii_art", "ASCII art. ALWAYS use this for any request to draw, show or make ASCII art of something; do not draw it yourself. "
+        "subject: a short noun (knight, dragon, cat) finds hand-drawn art in the online asciiart.eu archive; pick=2,3... gives another one. "
+        "text: makes a big-letter banner. image: converts an image URL or uploads/ path.",
+        {"subject": {"type": "string", "description": "what to draw, one or two words"},
+         "pick": {"type": "integer", "description": "1 = best match, 2 = next, ..."},
+         "text": {"type": "string", "description": "banner text, max 100 chars"},
+         "image": {"type": "string", "description": "image URL or uploads/ path"},
+         "font": {"type": "string", "enum": ["Standard", "Banner", "Big", "Block", "Doom", "Lean", "Mini", "Script", "Shadow", "Slant", "Small", "Speed"]},
+         "width": {"type": "integer", "description": "columns, 40-100 is best"},
+         "background": {"type": "string", "enum": ["light", "dark"], "description": "the image's background"}}, []),
 ]
 TOOL_FUNCS = {**WEB_FUNCS, **AGENT_FUNCS}
 TOOLS = WEB_TOOLS + AGENT_TOOLS
@@ -366,6 +451,11 @@ def system_prompt(engine=None) -> str:
     return text.replace("{date}", datetime.date.today().strftime("%A, %B %d, %Y"))
 
 
+# Optional extra HTTPS listener on a fixed LAN IP using a Tailscale cert; both unset -> skipped.
+TS_HOST = os.environ.get("GW_TS_HOST", "")
+LAN_IP = os.environ.get("GW_LAN_IP", "")
+
+
 # ---------- the package: model, speech recognizer, voice
 
 STATIC = {"favicon.ico": ("ai.ico", "image/x-icon"), "icon.svg": ("icon.svg", "image/svg+xml"),
@@ -379,9 +469,6 @@ PY315 = r"C:\Users\ghost\AppData\Local\Python\pythoncore-3.15-64\python.exe"
 STRATA_BIN = r"C:\Users\ghost\AppData\Local\Strata\terminal\current\bin\strata.cmd"
 LLAMA_SERVER = r"D:\AI\llama-cuda\llama-server.exe"
 CAND = r"D:\Gemma\candidates"
-# Optional extra HTTPS listener on a fixed LAN IP using a Tailscale cert; both unset -> skipped.
-TS_HOST = os.environ.get("GW_TS_HOST", "")
-LAN_IP = os.environ.get("GW_LAN_IP", "")
 # llama.cpp speed/behaviour tuning (flag names checked against this build's --help)
 TUNE_FLAGS = ["--flash-attn", "on", "--reasoning-format", "none", "--chat-template-kwargs", "{\"enable_thinking\": false}"]
 # Uncensored and Narrative share ONE running process (same Unbound gguf + vision mmproj).
@@ -398,10 +485,14 @@ MODEL_BACKENDS = {
                         os.path.join(HERE, "tools", "strata-stock.json"), "--host", "127.0.0.1", "--port", "8091"]},
     "uncensored": {"alias": "qwen4-35b-a3b-unbound", "group": "unbound", "log": "llama-unbound.log", "cmd": UNBOUND_CMD},
     "narrative":  {"alias": "qwen4-35b-a3b-unbound", "group": "unbound", "log": "llama-unbound.log", "cmd": UNBOUND_CMD},
+    "sc117": {"alias": "qwen4-35b-a3b-custom-sc117-compact", "group": "sc117", "log": "strata-sc117.log",
+              "cmd": ["cmd", "/c", r"C:\Users\ghost\AppData\Local\Strata\terminal\current\bin\strata.cmd", "serve",
+                      "--profile", r"C:\Users\ghost\AppData\Local\Strata\launch\compact-32k.json",
+                      "--host", "127.0.0.1", "--port", "8091"]},
 }
 GROUP = {k: b["group"] for k, b in MODEL_BACKENDS.items()}      # engine -> model-process group
 GROUP_ALIAS = {b["group"]: b["alias"] for b in MODEL_BACKENDS.values()}  # group -> alias it reports
-GROUP_DEFAULT = {"strata": "vanilla", "unbound": "uncensored"}  # logical engine to assume for a live group
+GROUP_DEFAULT = {"strata": "vanilla", "unbound": "uncensored", "sc117": "sc117"}  # logical engine to assume for a live group
 PARTS = {
     "model": {"port": 8091, "probe": "/v1/models",
               "cmd": ["cmd", "/c", r"C:\Users\ghost\AppData\Local\Strata\terminal\current\bin\strata.cmd", "serve", "--profile",
@@ -1152,6 +1243,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, b'{"error":"engine must be censored or regular"}', "application/json")
             threading.Thread(target=lambda: switch_engine(which), daemon=True).start()
             return self.reply(200, b'{"ok":true}', "application/json")
+        if self.path == "/restart-model":
+            if not self.authed():
+                return
+            if STATE["model_busy"]:
+                return self.reply(409, b'{"error":"model is already starting or stopping"}', "application/json")
+            which = current_engine() or STATE.get("engine") or "uncensored"
+
+            def _restart():
+                import time
+                kill_model()
+                time.sleep(2)
+                switch_engine(which)
+            threading.Thread(target=_restart, daemon=True).start()
+            return self.reply(200, json.dumps({"ok": True, "engine": which}).encode(), "application/json")
         if self.path in ("/start", "/stop"):
             if not self.authed():
                 return
@@ -1229,12 +1334,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             LAST = 6                                     # agent: up to six tool rounds, then answer
             for rnd in range(LAST + 1):
-                tools_on = bool(TOOLS) and web_pref and rnd < LAST   # web search gated by the page toggle
+                offered = (WEB_TOOLS if web_pref else []) + AGENT_TOOLS   # web tools follow the page toggle; agent tools are always on
+                tools_on = bool(offered) and rnd < LAST
                 if rnd == LAST and any(m.get("role") == "tool" for m in msgs):
                     msgs.append({"role": "user", "content": "Answer my question now from the results above, briefly. Do not call any tools."})
                 body = dict(req, messages=msgs, stream=stream)
                 if tools_on:
-                    body["tools"] = TOOLS
+                    body["tools"] = offered
                 try:
                     conn, r = upstream(body)
                 except OSError as e:
@@ -1246,6 +1352,7 @@ class Handler(BaseHTTPRequestHandler):
                 content, calls, sent_any = "", {}, False
                 if stream:
                     buf = b""
+                    think_open = False
                     while True:
                         chunk = r.read1(8192)
                         if not chunk:
@@ -1263,6 +1370,17 @@ class Handler(BaseHTTPRequestHandler):
                                 d = json.loads(payload)["choices"][0].get("delta") or {}
                             except (ValueError, KeyError, IndexError):
                                 continue
+                            # some servers split thinking into reasoning_content when tools are offered: fold it back as <think>
+                            rc = d.get("reasoning_content") or d.get("reasoning") or ""
+                            if rc or (think_open and d.get("content")):
+                                txt = ("" if think_open else "<think>") + rc if rc else ""
+                                think_open = think_open or bool(rc)
+                                if d.get("content") and think_open:
+                                    txt += "</think>" + d["content"]; think_open = False
+                                elif d.get("content"):
+                                    txt += d["content"]
+                                d = dict(d, content=txt); d.pop("reasoning_content", None); d.pop("reasoning", None)
+                                payload = json.dumps({"choices": [{"index": 0, "delta": {"content": txt}}]}).encode()
                             for tc in d.get("tool_calls") or []:
                                 c = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": ""})
                                 c["id"] = tc.get("id") or c["id"]
@@ -1280,6 +1398,8 @@ class Handler(BaseHTTPRequestHandler):
                                     sse(payload)
                                 sent_any = True
                     conn.close()
+                    if think_open:                         # thinking ended straight into a tool call: close the tag
+                        sse({"choices": [{"index": 0, "delta": {"content": "</think>"}}]}); content += "</think>"; think_open = False
                     if not calls and not sent_any and content.strip():
                         calls = calls_in_text(content) if tools_on else {}
                         if calls:

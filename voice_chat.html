@@ -82,6 +82,8 @@
   .a code { font:14px/1.4 ui-monospace, Consolas, monospace; background:var(--tint); padding:1px 4px; border-radius:3px; }
   .a a { color:inherit; text-decoration:underline; text-decoration-color:var(--dim); text-underline-offset:2px; }
   .a .h { display:block; font-size:1.06em; margin:10px 0 2px; }
+  .a .q { display:block; border-left:2px solid var(--line); padding-left:10px; color:var(--soft); }
+  .a .li { color:var(--dim); }
   .a .cb { position:relative; }
   .a .cbcopy { position:absolute; top:7px; right:7px; font-size:12px; color:var(--dim); padding:3px 7px; border-radius:4px; background:var(--paper); }
   .a .cbcopy:hover, .a .cbcopy:active { color:var(--fg); }
@@ -105,6 +107,10 @@
   .st::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:#e08a3c; margin:0 8px 2px 0; vertical-align:middle; }
   .err { color:var(--rec); font-size:14.5px; }
 
+  #tobottom { position:fixed; right:14px; bottom:84px; width:38px; height:38px; z-index:9; display:grid; place-items:center;
+    background:var(--paper); border:1px solid var(--line); border-radius:50%; color:var(--soft); box-shadow:0 2px 10px rgba(0,0,0,.35); }
+  #tobottom[hidden] { display:none; }
+  .meta { color:var(--dim); font-size:12px; margin:-8px 0 14px; }
   #status { height:22px; padding:0 20px; font-size:12.5px; color:var(--dim); flex:none; overflow:hidden; white-space:nowrap; text-align:center; }
   #status.rec { color:var(--rec); }
   #status.think { text-align:left; }
@@ -227,9 +233,9 @@
   </div>
   <div id="tab-system" hidden>
     <div class="row"><label for="engsel">Engine<small id="engst">-</small></label>
-      <select id="engsel"><option value="vanilla">Vanilla</option><option value="uncensored">Uncensored</option><option value="narrative">Narrative</option></select></div>
+      <select id="engsel"><option value="vanilla">Vanilla</option><option value="uncensored">Uncensored</option><option value="narrative">Narrative</option><option value="sc117">SC117</option></select></div>
     <div class="subrow"><small class="engdesc" id="engdesc"></small></div>
-    <div class="row"><label>Model<small id="modelst">-</small></label></div>
+    <div class="row"><label for="mrestart">Model<small id="modelst">-</small></label><button type="button" id="mrestart" class="prev">Restart</button></div>
     <div class="row"><label for="voicebtn">Voice service<small>Text to speech. Off by default to save compute.</small></label><span class="svc"><span class="svc-dot" id="voicedot"></span><button type="button" id="voicebtn" class="prev">Start</button></span></div>
     <div class="row"><label for="speechbtn">Speech service<small>Microphone transcription.</small></label><span class="svc"><span class="svc-dot" id="speechdot"></span><button type="button" id="speechbtn" class="prev">Start</button></span></div>
     <div class="row"><label>AI package<small id="pkgst">Checking</small></label><button type="button" id="pkgbtn" class="prev">Shut down</button></div>
@@ -239,6 +245,7 @@
   </div>
 </div>
 <div id="log"></div>
+<button type="button" id="tobottom" aria-label="Scroll to latest" hidden><svg viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></svg></button>
 <div id="status"></div>
 <form id="f">
   <div id="acpop"></div>
@@ -274,6 +281,7 @@ let busy = null;
 // Only pin the view to the bottom while generating if the user is already there,
 // so you can freely scroll up to read earlier text mid-reply.
 function nearBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 90; }
+function syncToBottom() { const b = $('tobottom'); if (b) b.hidden = nearBottom(); }
 function stick() { log.scrollTop = log.scrollHeight; }
 const usectx = $('usectx');
 usectx.checked = store.get('gw.ctx', '1') === '1';
@@ -534,7 +542,9 @@ function md(t) {
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>')
       .replace(/^#{1,6}\s+(.*)(\n|$)/gm, '<strong class="h">$1</strong>')
-      .replace(/^\s*[-*]\s+/gm, '\u2022 ');
+      .replace(/^\s*&gt;\s?(.*)$/gm, '<span class="q">$1</span>')          // blockquote line
+      .replace(/^(\s*)(\d+)\.\s+/gm, '$1<span class="li">$2.</span> ')    // numbered list marker
+      .replace(/^\s*[-*]\s+/gm, '<span class="li">\u2022</span> ');
   }).join('')
     .replace(/\n?(<div class="cb">|<table>)/g, '$1')             // no blank gap around blocks (parent keeps newlines)
     .replace(/(<\/pre><\/div>|<\/table>)\n?/g, '$1').trim();
@@ -681,7 +691,7 @@ async function toWire(msgs) {
   for (const m of msgs) {
     if (m.role !== 'user' || !m.content.includes('<<image ')) { out.push({ role: m.role, content: m.content }); continue; }
     const p = parseMsg(m.content), parts = [];
-    const vision = (liveEngine || engsel.value) !== 'vanilla';
+    const vision = true;   // all three engines load the vision projector (Vanilla through Strata's vision component)
     let txt = m.content.replace(/\n*<<image name="([^"]*)" rel="[^"]*">>/g, (x, n) => '\n[image: ' + n + (vision ? ']' : ' - not shown, the Vanilla engine cannot see images]'));
     parts.push({ type: 'text', text: txt.trim() || 'See the image.' });
     if (vision) for (const f of p.files) if (f.kind === 'image') { try { parts.push({ type: 'image_url', image_url: { url: await dataURL(f.rel) } }); } catch {} }
@@ -741,7 +751,7 @@ const HELP_HTML =
   '<span class="cmd">/tools</span> - list the agent tools<br>' +
   '<span class="cmd">/diagnose</span> - health snapshot + the model\u2019s read on any problems<br>' +
   '<span class="cmd">/clear</span> - start a new chat<br>' +
-  '<span class="cmd">/engine v|u|n</span> - switch engine (Vanilla / Uncensored / Narrative)<br>' +
+  '<span class="cmd">/engine v|u|n|s</span> - switch engine (Vanilla / Uncensored / Narrative / SC117)<br>' +
   '<span class="cmd">/web on|off</span> - toggle web search<br>' +
   '<span class="cmd">/fetch &lt;url&gt;</span> - pull a page as text (via obscura)<br>' +
   '<span class="cmd">/save [host|device] "url"</span> - save the rendered page (host = PC, device = this phone)<br>' +
@@ -766,9 +776,9 @@ async function handleSlash(text) {
     return true;
   }
   if (cmd === '/engine') {
-    const map = { v: 'vanilla', u: 'uncensored', n: 'narrative', vanilla: 'vanilla', uncensored: 'uncensored', narrative: 'narrative' };
+    const map = { v: 'vanilla', u: 'uncensored', n: 'narrative', s: 'sc117', vanilla: 'vanilla', uncensored: 'uncensored', narrative: 'narrative', sc117: 'sc117' };
     const e = map[(bare[0] || '').toLowerCase()];
-    if (!e) { infoBubble('Usage: <span class="cmd">/engine v | u | n</span>'); return true; }
+    if (!e) { infoBubble('Usage: <span class="cmd">/engine v | u | n | s</span>'); return true; }
     engsel.value = e; engsel.onchange(); return true;
   }
   if (cmd === '/web') {
@@ -854,7 +864,7 @@ const SLASH = {
   '/tools':    { desc: 'List the agent tools', args: [] },
   '/diagnose': { desc: 'Health snapshot and analysis', args: [] },
   '/clear':    { desc: 'Start a new chat', args: [] },
-  '/engine':   { desc: 'Switch engine', args: [{ opts: [['v', 'Vanilla'], ['u', 'Uncensored'], ['n', 'Narrative']] }] },
+  '/engine':   { desc: 'Switch engine', args: [{ opts: [['v', 'Vanilla'], ['u', 'Uncensored'], ['n', 'Narrative'], ['s', 'SC117']] }] },
   '/web':      { desc: 'Toggle web search', args: [{ opts: [['on', 'enable'], ['off', 'disable']] }] },
   '/fetch':    { desc: 'Pull a page as text', args: [{ hint: '<url>' }] },
   '/save':     { desc: 'Save a rendered page', args: [{ opts: [['host', 'save on the PC'], ['device', 'to this phone']] }, { hint: '"url"' }] },
@@ -972,7 +982,7 @@ $('f').onsubmit = async e => {
   const conv = chat, hist = conv.messages;   // a reply always lands in the chat it was asked in
   hist.push(um);
   const el = add('a', '');
-  let full = '', pending = '', said = 0, webUsed = false;
+  let full = '', pending = '', said = 0, webUsed = false, t0 = 0, firstAt = 0, npieces = 0;
   const take = { voice: vsel.value, parts: [], n: 0, total: 0 };
   busy = new AbortController();
   go.classList.add('busy');
@@ -1008,6 +1018,9 @@ $('f').onsubmit = async e => {
           el.before(st); if (was) stick(); continue;
         }
         if (!piece) continue;
+        if (!t0) t0 = performance.now();
+        if (!firstAt) firstAt = performance.now();
+        npieces++;
         full += piece; pending += piece;
         const was = nearBottom();
         renderInto(el, full);
@@ -1028,6 +1041,14 @@ $('f').onsubmit = async e => {
     if (voice.checked) { take.total = take.n; rememberAudio(splitThink(full).out, take); }
     hist.push({ role:'assistant', content: full });
     sayButton(el, splitThink(full).out);
+    if (t0 && npieces > 1) {   // rough speed: streamed pieces over the generation span
+      const secs = (performance.now() - firstAt) / 1000;
+      const m = document.createElement('div'); m.className = 'meta';
+      const words = splitThink(full).out.split(/\s+/).filter(Boolean).length;
+      m.textContent = secs >= 0.3 ? (words / secs).toFixed(1) + ' words/s \u00b7 ' + secs.toFixed(1) + 's' : secs.toFixed(1) + 's';
+      const acts = el.nextElementSibling && el.nextElementSibling.classList.contains('acts') ? el.nextElementSibling : el;
+      acts.after(m);
+    }
     save(conv);
     if (!conv.titleManual && conv.messages.length <= 2) inferTitle(conv, text || sendable.map(a => a.name).join(', '));
   } catch (err) {
@@ -1215,7 +1236,7 @@ function showPkg(st) {
   if ($('modelst')) $('modelst').textContent = st.parts.model ? 'Running' : 'Off';
   svc('voicebtn', st.parts.voice, st.busy);
   svc('speechbtn', st.parts.speech, st.busy);
-  const EMAP = { vanilla: 'Vanilla', uncensored: 'Uncensored', narrative: 'Narrative' }, eng = $('engst');
+  const EMAP = { vanilla: 'Vanilla', uncensored: 'Uncensored', narrative: 'Narrative', sc117: 'SC117' }, eng = $('engst');
   if (eng) {
     if (st.model_busy === 'starting') { eng.textContent = 'Starting ' + (EMAP[engSwitching] || 'engine') + '…'; pkgMsg = 'Switching engine to ' + (EMAP[engSwitching] || '') + '…'; }
     else if (st.engine && EMAP[st.engine]) { eng.textContent = 'Live: ' + EMAP[st.engine]; liveEngine = st.engine; engSwitching = null; const se = $('engsel'); if (se && document.activeElement !== se) se.value = st.engine; }
@@ -1225,7 +1246,7 @@ function showPkg(st) {
   updateEngDesc();
   const es = $('estat');
   if (es) {
-    const LET = { vanilla: 'V', uncensored: 'U', narrative: 'N' };
+    const LET = { vanilla: 'V', uncensored: 'U', narrative: 'N', sc117: 'S' };
     const modelUp = !!(st.parts && st.parts.model);
     const le = (st.engine && LET[st.engine]) ? st.engine : liveEngine;
     es.classList.toggle('on', modelUp && !st.model_busy);
@@ -1289,16 +1310,26 @@ const pengsel = { get value() { return engsel.value || 'vanilla'; } };   // the 
 const ENGDESC = {
   vanilla: 'Stock model. Most accurate and best-behaved for everyday tasks.',
   uncensored: 'Abliterated. Answers anything, strong general ability, few refusals.',
-  narrative: 'Storytelling specialist. Vivid, controlled prose and roleplay.'
+  narrative: 'Storytelling specialist. Vivid, controlled prose and roleplay.',
+  sc117: 'Lower-refusal abliteration of the base model (SC117 Compact). Keeps more of the original quality than Uncensored.'
 };
 function updateEngDesc() { const e = $('engdesc'); if (e) e.textContent = ENGDESC[engsel.value] || ''; }
 function updatePNote() { const f = $('pfor'); if (f) f.textContent = 'For ' + engsel.value.charAt(0).toUpperCase() + engsel.value.slice(1) + '. Edit and save.'; const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'Storytelling engine: it honors this system prompt, but keep it light - heavy rules can flatten the prose.' : ''; }
 async function loadPrompt() { updatePNote(); try { const r = await api('/prompt?engine=' + pengsel.value); if (r.ok) { const j = await r.json(); ptext.value = j.text || ''; } } catch {} }
 $('pload').onclick = loadPrompt;
+$('mrestart').onclick = async () => {   // reload the current engine's model, e.g. after a hang
+  if (!await ask('Restart the model? Chat is unavailable for about 30 to 60 seconds.', { ok: 'Restart' })) return;
+  interrupt();
+  try {
+    const r = await api('/restart-model', { method: 'POST' });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); await ask(j.error || 'Could not restart the model.', { cancel: '' }); return; }
+  } catch { return; }
+  showPkg(await pkgStatus()); watchEngine();
+};
 $('psave').onclick = async () => { try { const r = await api('/prompt', { method: 'POST', body: JSON.stringify({ engine: pengsel.value, text: ptext.value }) }); $('pmsg').textContent = r.ok ? 'Saved' : 'Failed'; } catch { $('pmsg').textContent = 'Failed'; } setTimeout(() => { $('pmsg').textContent = ''; }, 1600); };
 const engsel = $('engsel');
 function watchEngine() { clearInterval(pkgPoll); pkgPoll = setInterval(async () => { const st = await pkgStatus(); showPkg(st); if (st && !st.model_busy && !st.busy) clearInterval(pkgPoll); }, 2500); }
-const EGRP = { vanilla: 'strata', uncensored: 'unbound', narrative: 'unbound' };
+const EGRP = { vanilla: 'strata', uncensored: 'unbound', narrative: 'unbound', sc117: 'sc117' };
 engsel.onchange = async () => {
   updateEngDesc(); loadPrompt();
   const which = engsel.value;
@@ -1344,6 +1375,8 @@ $('title').onclick = () => {   // edit the title in place; Enter or tapping away
   h.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); h.blur(); } else if (e.key === 'Escape') { done(false); } };
   h.onblur = () => done(true);
 };
+log.addEventListener('scroll', syncToBottom, { passive: true });
+$('tobottom').onclick = () => { stick(); syncToBottom(); };
 if (voice.checked) voice.onchange();
 </script>
 </body>
