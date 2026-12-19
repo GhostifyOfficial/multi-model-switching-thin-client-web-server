@@ -561,7 +561,7 @@ const HELP_HTML =
   '<span class="cmd">/web on|off</span> - toggle web search<br>' +
   '<span class="cmd">/fetch &lt;url&gt;</span> - pull a page as text (via obscura)<br>' +
   '<span class="cmd">/save [host|device] "url"</span> - save the rendered page (host = PC, device = this phone)<br>' +
-  '<span class="cmd">/scrape [image|audio|video|all] [host|device] [full] "url"</span> - download media from a page (default: up to 40 files; full = all)';
+  '<span class="cmd">/scrape [image|audio|video|all] [host|device] [full] "url"</span> - download media from a page (default: up to 50 files; full = all)';
 async function handleSlash(text) {
   const sp = text.indexOf(' ');
   const cmd = (sp < 0 ? text : text.slice(0, sp)).toLowerCase();
@@ -670,7 +670,7 @@ const SLASH = {
   '/web':      { desc: 'Toggle web search', args: [{ opts: [['on', 'enable'], ['off', 'disable']] }] },
   '/fetch':    { desc: 'Pull a page as text', args: [{ hint: '<url>' }] },
   '/save':     { desc: 'Save a rendered page', args: [{ opts: [['host', 'save on the PC'], ['device', 'to this phone']] }, { hint: '"url"' }] },
-  '/scrape':   { desc: 'Download media from a page', note: 'Saves up to 40 files; add full for every match', args: [{ opts: [['image', ''], ['audio', ''], ['video', ''], ['all', '']] }, { opts: [['host', 'save on the PC'], ['device', 'to this phone']] }, { opts: [['full', 'pull every match']], hint: '"url"' }, { hint: '"url"' }] },
+  '/scrape':   { desc: 'Download media from a page', note: 'Saves up to 50 files; add full for every match', args: [{ opts: [['image', ''], ['audio', ''], ['video', ''], ['all', '']] }, { opts: [['host', 'save on the PC'], ['device', 'to this phone']] }, { opts: [['full', 'pull every match']], hint: '"url"' }, { hint: '"url"' }] },
 };
 let acItems = [], acSel = -1;
 function acClose() { acpop.classList.remove('open'); acpop.innerHTML = ''; acItems = []; acSel = -1; }
