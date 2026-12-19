@@ -627,10 +627,14 @@ async function handleSlash(text) {
     if (!url0) { infoBubble('Usage: <span class="cmd">/scrape [image|audio|video|all] [host|device] [full] "url"</span>'); return true; }
     const el = infoBubble('Scraping ' + kind + (full ? ' (all)' : '') + ' from ' + escHTML(url0) + ' \u2026');
     try {
-      const j = await (await api('/obscura', { method: 'POST', body: JSON.stringify({ cmd: 'scrape', kind, full, url: url0 }) })).json();
+      const j = await (await api('/obscura', { method: 'POST', body: JSON.stringify({ cmd: 'scrape', kind, full, zip: dest === 'device', url: url0 }) })).json();
       if (j.error) { el.textContent = 'Error: ' + j.error; return true; }
       const head = 'Saved <strong>' + j.count + '</strong> of ' + j.found + ' ' + kind + ' file(s) to the PC media folder';
-      if (dest === 'device' && j.rel && j.rel.length) {
+      if (dest === 'device' && j.zip) {
+        el.innerHTML = head + '; downloading as a zip\u2026';
+        await downloadRel([j.zip]);
+        el.innerHTML = head + ', and downloaded all ' + j.count + ' as one zip to this device.';
+      } else if (dest === 'device' && j.rel && j.rel.length) {
         el.innerHTML = head + '; sending to this device\u2026';
         await downloadRel(j.rel);
         el.innerHTML = head + ', and sent ' + j.rel.length + ' to this device.';
@@ -761,7 +765,16 @@ $('f').onsubmit = async e => {
   if (busy) { busy.abort(); stopAudio(); return; }
   const text = q.value.trim();
   if (!text) return;
-  if (text[0] === '/' && await handleSlash(text)) { q.value = ''; q.style.height = 'auto'; acClose(); return; }
+  if (text[0] === '/') {
+    q.value = ''; q.style.height = 'auto'; acClose();
+    if (!chat) fresh();
+    const conv = chat;
+    const uel = add('u', text); userActions(uel, text);   // echo the command into history: copy / edit / re-run
+    conv.messages.push({ role: 'user', content: text });
+    save(conv);
+    await handleSlash(text);
+    return;
+  }
   q.value = ''; q.style.height = 'auto'; acClose();
   stopAudio();
   const uel = add('u', text); userActions(uel, text);

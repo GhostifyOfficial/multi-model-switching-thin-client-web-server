@@ -536,7 +536,18 @@ def obscura_command(what):
             obscura_run(["fetch", u2, "--dump", "original", "--stealth", "--quiet", "--timeout", "45", "--output", dest])
             if os.path.exists(dest) and os.path.getsize(dest) > 0:
                 saved.append(dest); rel.append("media/" + fn)
-        return {"saved": saved, "rel": rel, "count": len(saved), "found": len(sel)}
+        resp = {"saved": saved, "rel": rel, "count": len(saved), "found": len(sel)}
+        if what.get("zip") and saved:      # bundle into one download instead of a file-at-a-time
+            import zipfile, time as _zt
+            zname = "scrape-%s.zip" % _zt.strftime("%Y%m%d-%H%M%S")
+            try:
+                with zipfile.ZipFile(os.path.join(full, zname), "w", zipfile.ZIP_STORED) as zf:
+                    for p in saved:
+                        zf.write(p, os.path.basename(p))
+                resp["zip"] = "media/" + zname
+            except OSError:
+                pass
+        return resp
     return {"error": "unknown command %s" % cmd}
 
 
