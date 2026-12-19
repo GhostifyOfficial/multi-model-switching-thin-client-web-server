@@ -815,7 +815,7 @@ const ENGDESC = {
   narrative: 'Storytelling specialist. Vivid prose and roleplay; web tools off.'
 };
 function updateEngDesc() { const e = $('engdesc'); if (e) e.textContent = ENGDESC[engsel.value] || ''; }
-function updatePNote() { const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'This model uses a Mistral template with no dedicated system-prompt slot, so it follows these instructions loosely.' : ''; }
+function updatePNote() { const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'Storytelling engine: it honors this system prompt, but keep it light \u2014 heavy rules can flatten the prose. Web tools are off for this engine.' : ''; }
 async function loadPrompt() { updatePNote(); try { const r = await api('/prompt?engine=' + pengsel.value); if (r.ok) { const j = await r.json(); ptext.value = j.text || ''; } } catch {} }
 pengsel.onchange = loadPrompt;
 $('pload').onclick = loadPrompt;
