@@ -536,7 +536,19 @@ def obscura_command(what):
             obscura_run(["fetch", u2, "--dump", "original", "--stealth", "--quiet", "--timeout", "45", "--output", dest])
             if os.path.exists(dest) and os.path.getsize(dest) > 0:
                 saved.append(dest); rel.append("media/" + fn)
-        resp = {"saved": saved, "rel": rel, "count": len(saved), "found": len(sel)}
+        found, via = len(sel), "dom"
+        if not saved:      # nothing usable in the rendered DOM (blob:/canvas/SPA) -> capture the page's network traffic
+            try:
+                tdir = os.path.join(HERE, "tools")
+                if tdir not in sys.path:
+                    sys.path.insert(0, tdir)
+                import scrape_any as _sa
+                r = _sa.scrape_any(u, full, kind, cap, log=lambda *_a: None)
+                saved = r["saved"]; rel = ["media/" + os.path.basename(p) for p in saved]
+                found, via = r["found"], "network"
+            except Exception as e:
+                sys.stderr.write("network scrape failed: %r\n" % (e,))
+        resp = {"saved": saved, "rel": rel, "count": len(saved), "found": found, "via": via}
         if what.get("zip") and saved:      # bundle into one download instead of a file-at-a-time
             import zipfile, time as _zt
             zname = "scrape-%s.zip" % _zt.strftime("%Y%m%d-%H%M%S")

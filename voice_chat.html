@@ -260,7 +260,8 @@ function render() {
   $('title').textContent = chat.title || 'New chat';
   for (const m of chat.messages) {
     const el = add(m.role === 'user' ? 'u' : 'a', m.content);
-    if (m.role === 'assistant') sayButton(el, splitThink(m.content).out);
+    if (m.role === 'user') userActions(el, m.content);   // copy / edit / re-run on reload too (prompts and slash commands)
+    else sayButton(el, splitThink(m.content).out);
   }
 }
 function ago(t) {
@@ -629,7 +630,7 @@ async function handleSlash(text) {
     try {
       const j = await (await api('/obscura', { method: 'POST', body: JSON.stringify({ cmd: 'scrape', kind, full, zip: dest === 'device', url: url0 }) })).json();
       if (j.error) { el.textContent = 'Error: ' + j.error; return true; }
-      const head = 'Saved <strong>' + j.count + '</strong> of ' + j.found + ' ' + kind + ' file(s) to the PC media folder';
+      const head = 'Saved <strong>' + j.count + '</strong> of ' + j.found + ' ' + kind + ' file(s) to the PC media folder' + (j.via === 'network' ? ' (via network capture)' : '');
       if (dest === 'device' && j.zip) {
         el.innerHTML = head + '; downloading as a zip\u2026';
         await downloadRel([j.zip]);
