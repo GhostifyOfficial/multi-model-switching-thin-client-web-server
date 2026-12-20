@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#131312">
+<meta name="theme-color" content="#0f0f0e">
 <title>Qwen4</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -18,8 +18,8 @@
   @font-face { font-family:"Serif4"; src:url("/fonts/source-serif-4-latin-600-normal.woff2") format("woff2"); font-weight:600; font-style:normal; font-display:swap; }
   :root {
     color-scheme: dark;
-    --bg:#131312; --paper:#1b1b19; --fg:#eceae5; --soft:#aaa69e; --dim:#77746d;
-    --line:#2a2926; --tint:#252421; --ink:#eceae5; --acc:#d9a441; --rec:#d24a33;
+    --bg:#0f0f0e; --paper:#1c1b19; --fg:#ebe9e4; --soft:#a7a39b; --dim:#76736c;
+    --line:#2a2925; --tint:#24231f; --ink:#ebe9e4; --acc:#ef6334; --rec:#ef5a3f;
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); overscroll-behavior:none;
@@ -28,38 +28,59 @@
   button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
   svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; display:block; }
 
-  header { display:flex; align-items:center; height:60px; padding:0 8px; flex:none; background:var(--bg); }
-  header h1 { font-size:16.5px; font-weight:500; margin:0 auto 0 4px; min-width:0; color:var(--soft);
+  /* top bar: same height, logo, icon size and profile button as the rest of ghostifylab */
+  header { display:flex; align-items:center; gap:4px; height:56px; padding:0 6px 0 14px; flex:none; position:relative; z-index:5;
+    background:color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter:blur(12px); transition:margin-top .22s cubic-bezier(.23,1,.32,1); }
+  header.hid { margin-top:-56px; }
+  @media (max-width:600px) { header { height:50px; } header.hid { margin-top:-50px; } }
+  header .brand { display:flex; align-items:center; flex:none; margin-right:6px; }
+  header .brand img { width:24px; height:24px; display:block; }
+  header h1 { font-size:17px; font-weight:600; margin:0 auto 0 4px; min-width:0; color:var(--fg);
     overflow:hidden; text-overflow:ellipsis; white-space:nowrap; letter-spacing:.005em; cursor:text; }
-  .ib { width:44px; height:44px; display:grid; place-items:center; color:var(--soft); }
-  .ib svg { width:23px; height:23px; }
+  .ib { width:38px; height:38px; display:grid; place-items:center; color:var(--soft); border-radius:10px; }
+  .ib svg { width:20px; height:20px; }
+  .ib:hover { background:var(--tint); color:var(--fg); }
   .ib:active, .ib[aria-expanded="true"] { color:var(--fg); }
   /* engine status pill in the top bar: dot (green live / grey down) + engine letter */
   #estat { display:flex; align-items:center; gap:6px; padding:0 8px; flex:none; font-size:13px; color:var(--soft); }
   #estat .d { width:9px; height:9px; border-radius:50%; background:#4a4a45; flex:none; transition:background .2s; }
   #estat.on .d { background:#5fa463; }
   #estat.busy .d { background:var(--acc); }
-  #estat .L { font-weight:600; letter-spacing:.02em; min-width:9px; text-align:center; }
+  #estat .L { font-weight:500; letter-spacing:.02em; min-width:9px; text-align:center; }
 
   #drawer { position:fixed; inset:0 auto 0 0; width:min(84vw, 320px); background:var(--paper); border-right:1px solid var(--line);
     transform:translateX(-101%); transition:transform .2s cubic-bezier(.2,.7,.2,1); z-index:20; display:flex; flex-direction:column; }
   #drawer.open { transform:none; }
   #scrim { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:19; display:none; }
   #scrim.open { display:block; }
-  .dh { display:flex; align-items:center; height:56px; padding:0 8px 0 20px; font-weight:600; font-size:15px; flex:none; }
+  .dh { display:flex; align-items:center; height:56px; padding:0 8px 0 20px; font-weight:600; font-size:16.5px; flex:none; }
   .dh span { margin-right:auto; }
   #list { overflow-y:auto; flex:1; padding:4px 0 16px; }
   .ci { display:flex; align-items:center; }
   .ci > button:first-child { flex:1; min-width:0; text-align:left; padding:9px 4px 9px 20px; }
-  .ci b { display:block; font-weight:400; font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ci b { display:block; font-weight:500; font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .ci small { color:var(--dim); font-size:12.5px; }
   .ci.cur { background:var(--tint); }
   .ci .del { width:40px; height:40px; display:grid; place-items:center; color:var(--dim); visibility:visible; }
   .ci:hover .del, .ci.cur .del { visibility:visible; }
   .ci .del svg { width:15px; height:15px; }
+  #prof[hidden] { display:none; }
+  .pf { width:36px; height:36px; border-radius:50%; border:1px solid rgba(235,233,228,.15); background:var(--paper); color:var(--fg); font-weight:600; font-size:15px; display:grid; place-items:center; }
+  .pf.adm { color:var(--acc); }
+  .pf svg { width:16px; height:16px; fill:currentColor; stroke:none; }
+  #prof { margin-left:2px; }
+  #prof[aria-expanded="true"] .pf { border-color:var(--soft); }
+  #pmenu { position:fixed; top:52px; right:8px; min-width:240px; max-width:calc(100vw - 16px); background:var(--paper); border:1px solid rgba(235,233,228,.15); border-radius:14px; padding:6px; box-shadow:0 10px 28px rgba(0,0,0,.45); z-index:30; }
+  #pmenu[hidden] { display:none; }
+  #pmenu a.mh { flex-direction:column; align-items:flex-start; gap:1px; min-height:0; border-radius:8px 8px 0 0; }
+  #pmenu .mh small { font-size:12.5px; color:var(--soft); font-weight:400; }
+  #pmenu .mh { padding:8px 8px 10px; border-bottom:1px solid var(--line); margin-bottom:6px; color:var(--fg); font-weight:600; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #pmenu a { display:flex; align-items:center; gap:10px; min-height:38px; padding:0 8px; border-radius:8px; color:var(--fg); text-decoration:none; font-size:14px; }
+  #pmenu a:hover, #pmenu a:active { background:var(--tint); }
+  #pmenu a svg { width:16px; height:16px; color:var(--fg); flex:none; }
   .none { color:var(--dim); font-size:14px; padding:10px 20px; }
 
-  #panel { display:none; padding:4px 20px 10px; background:#17201f; border-top:1px solid var(--line); border-bottom:1px solid #30423f; box-shadow:0 8px 18px rgba(0,0,0,.35); flex:none; }
+  #panel { display:none; padding:4px 20px 10px; background:var(--paper); border-top:1px solid var(--line); border-bottom:1px solid var(--line); box-shadow:0 8px 18px rgba(0,0,0,.3); flex:none; }
   #panel.open { display:block; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:52px; font-size:15px; }
   .row + .row { border-top:1px solid var(--line); }
@@ -87,8 +108,8 @@
   .a .cb { position:relative; }
   .a .cbcopy { position:absolute; top:7px; right:7px; font-size:12px; color:var(--dim); padding:3px 7px; border-radius:4px; background:var(--paper); }
   .a .cbcopy:hover, .a .cbcopy:active { color:var(--fg); }
-  .a pre { font:13.5px/1.4 ui-monospace, Consolas, monospace; background:var(--paper); border:1px solid var(--line); padding:10px 12px; border-radius:6px; overflow-x:auto; margin:6px 0; white-space:pre; }
-  .u { width:fit-content; max-width:82%; margin-right:0 !important; background:var(--tint); padding:7px 13px; border-radius:14px 14px 4px 14px; color:var(--fg); }
+  .a pre { font:13.5px/1.4 ui-monospace, Consolas, monospace; background:var(--paper); border:1px solid var(--line); padding:10px 12px; border-radius:4px; overflow-x:auto; margin:6px 0; white-space:pre; }
+  .u { width:fit-content; max-width:82%; margin-right:0 !important; background:var(--tint); padding:7px 13px; border-radius:8px 8px 2px 8px; color:var(--fg); }
   .a { color:var(--fg); font-family:"Serif4", Georgia, serif; font-size:17px; line-height:1.55; }
   .a .thought, .a .acts, .m.a.info { font-family:"Plex", system-ui, sans-serif; }
   .acts { display:flex; gap:2px; margin-top:-10px !important; margin-bottom:14px !important; }
@@ -99,7 +120,7 @@
   .acts.u-acts .act:last-child { margin-right:-8px; }
   :focus-visible { outline:1px solid var(--soft); outline-offset:2px; }
   #title[contenteditable="true"], #title[contenteditable="plaintext-only"] { color:var(--fg); text-overflow:clip; outline:none; border-bottom:1px solid var(--dim); }
-  .act { width:32px; height:32px; display:grid; place-items:center; color:var(--dim); border-radius:6px; }
+  .act { width:32px; height:32px; display:grid; place-items:center; color:var(--dim); border-radius:4px; }
   .act svg { width:17px; height:17px; }
   .act:hover, .act:active { color:var(--fg); background:var(--tint); }
   .act:disabled { opacity:.6; }
@@ -108,7 +129,7 @@
   .err { color:var(--rec); font-size:14.5px; }
 
   #tobottom { position:fixed; right:14px; bottom:84px; width:38px; height:38px; z-index:9; display:grid; place-items:center;
-    background:var(--paper); border:1px solid var(--line); border-radius:50%; color:var(--soft); box-shadow:0 2px 10px rgba(0,0,0,.35); }
+    background:var(--paper); border:1px solid var(--line); border-radius:8px; color:var(--soft); box-shadow:0 2px 10px rgba(0,0,0,.35); }
   #tobottom[hidden] { display:none; }
   .meta { color:var(--dim); font-size:12px; margin:-8px 0 14px; }
   #status { height:22px; padding:0 20px; font-size:12.5px; color:var(--dim); flex:none; overflow:hidden; white-space:nowrap; text-align:center; }
@@ -121,11 +142,11 @@
   @keyframes breathe { 0%, 100% { transform:scale(.85); opacity:.75; } 50% { transform:scale(1.1); opacity:1; } }
   @media (prefers-reduced-motion:reduce) { .spin::before { animation:none; content:"\2733"; } }
   form { padding:2px 12px calc(12px + env(safe-area-inset-bottom)); flex:none; }
-  .bar { display:flex; align-items:flex-end; gap:4px; max-width:704px; margin:0 auto; background:var(--paper); border:1px solid var(--line); border-radius:22px; padding:5px; }
+  .bar { display:flex; align-items:flex-end; gap:4px; max-width:704px; margin:0 auto; background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:5px; }
   .bar:focus-within { border-color:#3d3c38; }
   textarea { flex:1; resize:none; min-height:40px; max-height:35vh; background:none; color:var(--fg); border:0; padding:9px 6px; font:inherit; outline:none; }
   textarea::placeholder { color:var(--dim); }
-  .big { width:40px; height:40px; display:grid; place-items:center; flex:none; border-radius:50%; }
+  .big { width:40px; height:40px; display:grid; place-items:center; flex:none; border-radius:4px; }
   #mic { color:var(--soft); }
   #mic[data-state="rec"] { background:var(--rec); color:#fff; }
   #mic[data-state="stt"] { color:var(--dim); }
@@ -149,11 +170,11 @@
   .m.a table { border-collapse:collapse; margin:10px 0; font-size:14px; display:block; overflow-x:auto; }
   .m.a th, .m.a td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
   .m.a th { background:var(--tint); font-weight:600; }
-  .m.a.info { color:var(--soft); border-left:2px solid #30423f; padding-left:11px; }
+  .m.a.info { color:var(--soft); border-left:2px solid var(--line); padding-left:11px; }
   .m.a.info strong { color:var(--fg); }
   .m.a.info pre { font:12px/1.4 ui-monospace, Consolas, monospace; max-height:40vh; }
   .cmd { font:13px/1.4 ui-monospace, Consolas, monospace; color:var(--acc); }
-  #acpop { max-width:704px; margin:0 auto 6px; background:var(--paper); border:1px solid var(--line); border-radius:12px;
+  #acpop { max-width:704px; margin:0 auto 6px; background:var(--paper); border:1px solid var(--line); border-radius:8px;
     overflow:hidden; max-height:0; opacity:0; transition:max-height .14s ease, opacity .12s ease; }
   #acpop.open { max-height:46vh; opacity:1; overflow-y:auto; }
   .ac-h { font-size:11.5px; color:var(--dim); padding:7px 13px 3px; letter-spacing:.02em; }
@@ -176,7 +197,7 @@
   #attach { color:var(--soft); }
   #atts { max-width:704px; margin:0 auto; display:flex; flex-wrap:wrap; gap:6px; }
   #atts:not(:empty) { margin-bottom:6px; }
-  .chip { display:flex; align-items:center; gap:6px; max-width:100%; font-size:13px; color:var(--fg); background:var(--paper); border:1px solid var(--line); border-radius:6px; padding:4px 4px 4px 9px; }
+  .chip { display:flex; align-items:center; gap:6px; max-width:100%; font-size:13px; color:var(--fg); background:var(--paper); border:1px solid var(--line); border-radius:4px; padding:4px 4px 4px 9px; }
   .chip .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:220px; }
   .chip .s { color:var(--dim); font-size:12px; white-space:nowrap; }
   .chip.bad .s { color:var(--rec); }
@@ -198,15 +219,18 @@
 </head>
 <body>
 <header>
-  <button class="ib" id="menu" type="button" aria-label="Chats">
-    <svg viewBox="0 0 24 24"><path d="M4 8h16M4 16h10"/></svg>
-  </button>
+  <a class="brand" href="https://ghostifylab.com/" aria-label="ghostifylab home"><img src="https://ghostifylab.com/logo.svg" alt="" width="24" height="24"></a>
   <h1 id="title">New chat</h1>
   <div id="estat" title="Engine status"><span class="d"></span><span class="L">·</span></div>
+  <button class="ib" id="menu" type="button" aria-label="Chats">
+    <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
   <button class="ib" id="gear" type="button" aria-label="Settings" aria-expanded="false">
     <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><path d="M14 4.5v5M8 14.5v5"/></svg>
   </button>
+  <button class="ib" id="prof" type="button" aria-label="Profile menu" aria-expanded="false" hidden><span class="pf"></span></button>
 </header>
+<div id="pmenu" hidden></div>
 <div id="scrim"></div>
 <nav id="drawer">
   <div class="dh"><span>Chats</span>
@@ -274,6 +298,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch {} }
 };
 let key = store.get('gw.key', '');
+const siteAuth = /(^|\.)ghostifylab\.com$/.test(location.hostname);  // behind Cloudflare Access: no manual key needed
 const hk = new URLSearchParams(location.hash.slice(1)).get('key');
 if (hk) { key = hk.trim(); store.set('gw.key', key); window.history.replaceState(null, '', location.pathname); }
 let history = [];
@@ -398,7 +423,7 @@ async function askKey() {
   const k = await ask('API key for this server:', { input: key || '', cancel: key ? 'Cancel' : '' });
   if (k !== null) { key = k.trim(); store.set('gw.key', key); }
 }
-if (!key) askKey();
+if (!key && !siteAuth) askKey();
 
 // ---- audio: one AudioContext, unlocked on the first tap, sentences played in order
 let ctx = null, outGain = null, playAt = 0, sources = [], ttsChain = Promise.resolve(), ttsGen = 0, ttsPending = 0;
@@ -751,6 +776,8 @@ const HELP_HTML =
   '<span class="cmd">/tools</span> - list the agent tools<br>' +
   '<span class="cmd">/diagnose</span> - health snapshot + the model\u2019s read on any problems<br>' +
   '<span class="cmd">/clear</span> - start a new chat<br>' +
+  '<span class="cmd">/book [format:epub] [lang:en] title or author</span> - find a book and download the best match (finished files go to Books/Unsorted on the Linux box)<br>' +
+  '<span class="cmd">/book status</span> - books in progress and done<br>' +
   '<span class="cmd">/engine v|u|n|s</span> - switch engine (Vanilla / Uncensored / Narrative / SC117)<br>' +
   '<span class="cmd">/web on|off</span> - toggle web search<br>' +
   '<span class="cmd">/fetch &lt;url&gt;</span> - pull a page as text (via obscura)<br>' +
@@ -765,6 +792,7 @@ async function handleSlash(text) {
   const url0 = quoted || (rest.replace(/"/g, '').split(/\s+/).find(t => /^https?:\/\//.test(t) || /\.[a-z]{2,}/i.test(t)) || '');
   if (cmd === '/help') { infoBubble(HELP_HTML); return true; }
   if (cmd === '/clear') { startNew(); return true; }
+  if (cmd === '/book') return bookCmd(rest);
   if (cmd === '/tools') {
     const el = infoBubble('Loading tools\u2026');
     try {
@@ -857,6 +885,66 @@ async function handleSlash(text) {
   return true;
 }
 
+// ---- /book: Anna's Archive catalog on the Linux box; the best downloadable match goes to qBittorrent
+async function bookCmd(rest) {
+  const words = rest.replace(/"/g, ' ').split(/\s+/).filter(Boolean);
+  if (words[0] && words[0].toLowerCase() === 'status' && words.length === 1) return bookStatus();
+  let lang = '', format = '';
+  const terms = words.filter(w => {
+    const m = w.match(/^(lang|language|fmt|format):(.+)$/i);
+    if (!m) return true;
+    if (/^l/i.test(m[1])) lang = m[2]; else format = m[2].replace(/^\./, '');
+    return false;
+  });
+  const query = terms.join(' ');
+  if (!query) { infoBubble('Usage: <span class="cmd">/book [format:epub] [lang:en] title or author</span>'); return true; }
+  const filt = [format && format.toUpperCase(), lang && lang.toLowerCase()].filter(Boolean).join(', ');
+  const el = infoBubble('Searching for <strong>' + escHTML(query) + '</strong>' + (filt ? ' (' + escHTML(filt) + ')' : '') + '\u2026');
+  let r, j;
+  try { r = await api('/book', { method: 'POST', body: JSON.stringify({ query, lang, format }) }); j = await r.json(); }
+  catch (e) { el.textContent = 'The book service could not be reached.'; return true; }
+  if (r.status !== 202) {
+    el.innerHTML = escHTML((j && j.error) || 'Search failed.') +
+      (r.status === 404 && (lang || format) ? '. Try again without the format or language filter.' : '.');
+    return true;
+  }
+  const p = j.picked || {};
+  const meta = [p.year, p.format && String(p.format).toUpperCase(), p.lang].filter(Boolean).join(', ');
+  const head = '<strong>' + escHTML(p.title || 'Book') + '</strong>' + (p.author ? ' by ' + escHTML(p.author) : '') + (meta ? ' (' + escHTML(meta) + ')' : '');
+  const others = (j.others || []).map(o => escHTML(o.title + (o.author ? ' / ' + o.author : '') + (o.format ? ' (' + String(o.format).toUpperCase() + ')' : ''))).join('<br>');
+  const tail = others ? '<br><br>Other matches:<br>' + others : '';
+  el.innerHTML = head + '<br>Finding it in the torrent index\u2026' + tail;
+  for (let i = 0; i < 45; i++) {
+    await new Promise(res => setTimeout(res, 2000));
+    let s;
+    try { s = await (await api('/book/job?id=' + encodeURIComponent(j.job))).json(); } catch (e) { continue; }
+    if (s.state === 'done') {
+      el.innerHTML = head + '<br>Downloading in qBittorrent. When it finishes it is checked and saved to Books/Unsorted on the Linux box. <span class="cmd">/book status</span> shows progress.' + tail;
+      return true;
+    }
+    if (s.state === 'error') { el.innerHTML = head + '<br>Could not add it: ' + escHTML(s.error || 'unknown error') + tail; return true; }
+  }
+  el.innerHTML = head + '<br>Still looking up the torrent. Check <span class="cmd">/book status</span> in a minute.' + tail;
+  return true;
+}
+async function bookStatus() {
+  const el = infoBubble('Checking books\u2026');
+  try {
+    const st = await (await api('/book/status')).json();
+    if (st.error) { el.textContent = st.error; return true; }
+    const prog = {};
+    (st.torrents || []).forEach(t => (t.files || []).forEach(f => { prog[f.name] = f.progress; }));
+    const rows = (st.books || []).slice(-15).reverse().map(b => {
+      const name = escHTML([b.author, b.title].filter(Boolean).join(' - ') || b.md5);
+      if (b.state === 'delivered') return name + ': done';
+      if (b.state === 'downloading') return name + ': ' + (prog[b.file] || 0) + '%';
+      return name + ': ' + escHTML(b.state);
+    });
+    el.innerHTML = '<strong>Books</strong> (saved to ' + escHTML(st.folder || 'Books/Unsorted') + ' on the Linux box)<br>' + (rows.join('<br>') || 'Nothing yet.');
+  } catch (e) { el.textContent = 'The book service could not be reached.'; }
+  return true;
+}
+
 // ---- slash autocomplete: a menu that slides up from the composer
 const acpop = $('acpop');
 const SLASH = {
@@ -864,6 +952,10 @@ const SLASH = {
   '/tools':    { desc: 'List the agent tools', args: [] },
   '/diagnose': { desc: 'Health snapshot and analysis', args: [] },
   '/clear':    { desc: 'Start a new chat', args: [] },
+  '/book':     { desc: 'Find a book and download it', note: 'Filters are optional', args: [
+                 { opts: [['status', 'books in progress'], ['format:epub', ''], ['format:pdf', ''], ['format:mobi', ''], ['format:azw3', '']], hint: 'title or author' },
+                 { opts: [['lang:en', 'English'], ['lang:es', 'Spanish'], ['lang:fr', 'French'], ['lang:de', 'German']], hint: 'title or author' },
+                 { hint: 'title or author' }] },
   '/engine':   { desc: 'Switch engine', args: [{ opts: [['v', 'Vanilla'], ['u', 'Uncensored'], ['n', 'Narrative'], ['s', 'SC117']] }] },
   '/web':      { desc: 'Toggle web search', args: [{ opts: [['on', 'enable'], ['off', 'disable']] }] },
   '/fetch':    { desc: 'Pull a page as text', args: [{ hint: '<url>' }] },
@@ -995,7 +1087,7 @@ $('f').onsubmit = async e => {
         chat_template_kwargs: think.checked ? { enable_thinking:true, reasoning_effort:'high' } : { enable_thinking:false, reasoning_effort:'off' },
         messages: await toWire(usectx.checked ? hist.slice(-40) : [hist[hist.length - 1]]) })
     });
-    if (r.status === 401) { el.className = 'm err'; el.textContent = 'The key was refused.'; hist.pop(); askKey(); return; }
+    if (r.status === 401) { el.className = 'm err'; el.textContent = siteAuth ? 'Sign-in needed. Reload the page.' : 'The key was refused.'; hist.pop(); if (!siteAuth) askKey(); return; }
     if (!r.ok) throw new Error('server said ' + r.status + ': ' + (await r.text()).slice(0, 300));
     const rd = r.body.getReader(), dec = new TextDecoder();
     let buf = '';
@@ -1292,7 +1384,9 @@ $('pkgbtn').onclick = async () => {
 ensurePkg();
 
 const last = store.get('gw.chat', '');
-if (last) openChat(last); else fresh();
+// #new opens a blank chat (the home page's New chat button)
+if (new URLSearchParams(location.hash.slice(1)).has('new')) { fresh(); window.history.replaceState(null, '', location.pathname); }
+else if (last) openChat(last); else fresh();
 const gear = $('gear'), panel = $('panel');
 gear.onclick = () => { const o = panel.classList.toggle('open'); gear.setAttribute('aria-expanded', o); };
 function selTab(sys) {
@@ -1376,7 +1470,41 @@ $('title').onclick = () => {   // edit the title in place; Enter or tapping away
   h.onblur = () => done(true);
 };
 log.addEventListener('scroll', syncToBottom, { passive: true });
+// top bar slides away while you scroll down through the chat, back on any scroll up, like the rest of the site.
+// Only your own scrolling counts, so streaming replies don't hide it.
+{ const hd = document.querySelector('header'); let last = log.scrollTop, acc = 0, mine = 0;
+  const touch = () => { mine = Date.now(); };
+  ['wheel', 'touchmove', 'keydown'].forEach(e => log.addEventListener(e, touch, { passive: true }));
+  log.addEventListener('scroll', () => { const y = log.scrollTop, d = y - last; last = y;
+    if (y < 40) { acc = 0; hd.classList.remove('hid'); return; }
+    if (Date.now() - mine > 600) return;
+    acc = (acc > 0) === (d > 0) ? acc + d : d;
+    if (acc > 12) hd.classList.add('hid'); else if (acc < -8) hd.classList.remove('hid'); }, { passive: true }); }
 $('tobottom').onclick = () => { stick(); syncToBottom(); };
+if (location.hostname.endsWith('ghostifylab.com')) {   // signed in through Cloudflare: profile menu, same as the rest of the site
+  const A = 'https://access.ghostifylab.com';
+  const star = '<svg viewBox="0 0 24 24"><path d="M12 2.5l2.9 6.3 6.8.7-5.1 4.6 1.5 6.7L12 17.3 5.9 20.8l1.5-6.7L2.3 9.5l6.8-.7z"/></svg>';
+  const ic = d => '<svg viewBox="0 0 24 24">' + d + '</svg>';
+  const esc = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const showProfile = (name, admin) => {
+    const pf = $('prof'), menu = $('pmenu');
+    pf.querySelector('.pf').innerHTML = admin ? star : esc((name.trim()[0] || '?').toUpperCase());
+    pf.querySelector('.pf').classList.toggle('adm', !!admin);
+    menu.innerHTML = '<a class="mh" href="' + A + '/account"><span>' + esc(name) + '</span><small>Your account</small></a>' +
+      (admin ? '<a href="' + A + '/admin">' + ic('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M21.5 20a6.5 6.5 0 0 0-4-6"/>') + 'People</a>' + '<a href="' + A + '/admin/services">' + ic('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M16 4v4M10 10v4M18 16v4"/>') + 'Service settings</a>' : '') +
+      '<a href="' + A + '/account#settings">' + ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>') + 'Settings</a>' +
+      '<a href="' + A + '/logout">' + ic('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>') + 'Sign out</a>';
+    pf.hidden = false;
+    const close = () => { menu.hidden = true; pf.setAttribute('aria-expanded', 'false'); };
+    pf.onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; pf.setAttribute('aria-expanded', String(!menu.hidden)); };
+    document.addEventListener('click', e => { if (!menu.contains(e.target)) close(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  };
+  fetch(A + '/me', { credentials: 'include' }).then(r => r.json()).then(j => {
+    if (j && j.email) showProfile(j.nick || j.email, j.admin);
+    else return fetch('/cdn-cgi/access/get-identity', { credentials: 'include' }).then(r => r.json()).then(i => { if (i && i.email) showProfile(i.email, false); });
+  }).catch(() => {});
+}
 if (voice.checked) voice.onchange();
 </script>
 </body>

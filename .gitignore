@@ -14,3 +14,12 @@ tools/*.log
 components.txt
 __pycache__/
 *.pyc
+# per-machine secrets and settings for the site integration
+chat-key.bin
+chat-key.path
+books-token.json
+abs-token.txt
+plex.json
+everything.json
+gl-shared.txt
+home-admins.txt

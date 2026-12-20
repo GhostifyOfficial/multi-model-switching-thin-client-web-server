@@ -48,6 +48,26 @@ def _ddg(kind: str, query: str, n: int, backends, **kw):
     return [], last
 
 
+RUSTXNG = "http://127.0.0.1:29483/search"   # local RustXNG (D:\\AI\\rustxng, task GemmaRustXNG); DDG is the fallback
+
+
+def _rustxng(query: str, n: int):
+    import html as _h
+    try:
+        u = RUSTXNG + "?" + urllib.parse.urlencode({"q": query, "format": "json", "max_results": n})
+        with urllib.request.urlopen(u, timeout=12) as r:
+            res = json.load(r).get("results", [])
+    except Exception:
+        return []
+    out = []
+    for x in res:
+        url = str(x.get("url", ""))
+        if url.startswith("http"):
+            out.append({"title": _h.unescape(str(x.get("title", ""))), "url": url,
+                        "content": _h.unescape(str(x.get("content", "")))[:400]})
+    return out[:n]
+
+
 def _get_json(url: str, timeout: int = 15):
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -60,6 +80,10 @@ def search(query: str, max_results: int = 5) -> str:
     If the snippets answer the question, answer now. Otherwise call fetch on ONE best URL.
     Do not repeat the same search with small wording changes."""
     max_results = max(1, min(int(max_results), 10))
+    rx = _rustxng(query, max_results)
+    if len(rx) >= 2:
+        return _today() + "\n\n" + "\n\n".join(
+            f"[{i}] {r['title']}\n{r['url']}\n{r['content']}" for i, r in enumerate(rx, 1))
     results, err = _ddg("text", query, max_results, ["auto", "bing", "brave", "mojeek"])
     results = [r for r in results if str(r.get("href", "")).startswith("http")]
     if not results:

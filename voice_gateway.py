@@ -10,7 +10,7 @@ page needs the key from D:\\Gemma\\api-key.txt (Authorization: Bearer <key>).
   /tts, /v1/audio/speech  {"text"|"input": "...", "voice": "..."} -> audio/wav (Kokoro, Piper fallback)
   /stt                  16 kHz WAV -> {"text": "..."} (whisper.cpp on 127.0.0.1:8093)
   /status, /start, /stop  state of the model, speech recognizer and voice; start or shut them down
-  /chats                saved chats: GET list; GET, PUT, DELETE /chats/<id> (files in D:\\Gemma\\chats)
+  /chats                saved chats: GET list; GET, PUT, DELETE /chats/<id> (AES-GCM encrypted files in D:\\Gemma\\chats)
 """
 import datetime
 import http.client
@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -39,6 +40,125 @@ PROMPTS_DIR = os.path.join(HERE, "prompts")   # per-engine overrides: prompts/<e
 CHATS = os.path.join(HERE, "chats")
 os.makedirs(CHATS, exist_ok=True)
 CHAT_ID = re.compile(r"^/chats/([a-z0-9]{4,40})$")
+
+# ---- saved chats are encrypted at rest: AES-256-GCM, one random key in chat-key.bin ----
+# File format: b"GLC1" + 12-byte nonce + ciphertext+tag. The chat id is bound in as associated
+# data, so a file can't be renamed into another chat. Plaintext files from before are converted
+# at startup and only removed once their encrypted copy decrypts back to the same bytes.
+# The key normally lives outside this folder; chat-key.path holds its full path.
+CHAT_KEY_POINTER = os.path.join(HERE, "chat-key.path")
+CHAT_KEY_FILE = (open(CHAT_KEY_POINTER, encoding="utf-8").read().strip()
+                 if os.path.exists(CHAT_KEY_POINTER) else os.path.join(HERE, "chat-key.bin"))
+CHAT_MAGIC = b"GLC1"
+CHAT_LOG = os.path.join(HERE, "tools", "chat-crypto.log")
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ImportError:
+    AESGCM = None
+
+
+def _chat_key() -> bytes:
+    if not os.path.exists(CHAT_KEY_FILE):
+        # Never mint a new key while encrypted chats exist: they would all become unreadable.
+        if os.path.exists(CHAT_KEY_POINTER) or any(f.endswith(".enc") for f in os.listdir(CHATS)):
+            raise RuntimeError("chat key not found at %s; refusing to start so no chat is lost" % CHAT_KEY_FILE)
+        tmp = CHAT_KEY_FILE + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(os.urandom(32))
+        os.replace(tmp, CHAT_KEY_FILE)
+    with open(CHAT_KEY_FILE, "rb") as fh:
+        k = fh.read()
+    if len(k) != 32:
+        raise RuntimeError("chat-key.bin is damaged; refusing to start so no chat is lost")
+    return k
+
+
+CHAT_AEAD = AESGCM(_chat_key()) if AESGCM else None
+
+
+def _chat_note(msg: str):
+    try:
+        with open(CHAT_LOG, "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%Y-%m-%dT%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def _enc_path(cid): return os.path.join(CHATS, cid + ".enc")
+def _old_path(cid): return os.path.join(CHATS, cid + ".json")
+
+
+def chat_seal(cid: str, raw: bytes) -> bytes:
+    n = os.urandom(12)
+    return CHAT_MAGIC + n + CHAT_AEAD.encrypt(n, raw, cid.encode())
+
+
+def chat_open(cid: str, blob: bytes) -> bytes:
+    if blob[:4] != CHAT_MAGIC:
+        raise ValueError("not an encrypted chat")
+    return CHAT_AEAD.decrypt(blob[4:16], blob[16:], cid.encode())
+
+
+def chat_ids():
+    out = set()
+    for f in os.listdir(CHATS):
+        stem, ext = os.path.splitext(f)
+        if ext in (".enc", ".json") and re.fullmatch(r"[a-z0-9]{4,40}", stem):
+            out.add(stem)
+    return out
+
+
+def chat_read(cid: str):
+    p = _enc_path(cid)
+    if os.path.exists(p):
+        with open(p, "rb") as fh:
+            return chat_open(cid, fh.read())
+    p = _old_path(cid)
+    if os.path.exists(p):
+        with open(p, "rb") as fh:
+            return fh.read()
+    return None
+
+
+def chat_write(cid: str, raw: bytes):
+    tmp = os.path.join(CHATS, cid + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(chat_seal(cid, raw))
+    os.replace(tmp, _enc_path(cid))
+    try:
+        os.remove(_old_path(cid))
+    except OSError:
+        pass
+
+
+def migrate_chats():
+    if CHAT_AEAD is None:
+        _chat_note("cryptography not installed: chats NOT encrypted, saving disabled")
+        return
+    done = kept = 0
+    for cid in sorted(chat_ids()):
+        old, enc = _old_path(cid), _enc_path(cid)
+        if not os.path.exists(old):
+            continue
+        try:
+            if os.path.exists(enc):          # interrupted earlier save: the encrypted copy is newer
+                chat_open(cid, open(enc, "rb").read())
+            else:
+                raw = open(old, "rb").read()
+                tmp = os.path.join(CHATS, cid + ".tmp")
+                with open(tmp, "wb") as fh:
+                    fh.write(chat_seal(cid, raw))
+                if chat_open(cid, open(tmp, "rb").read()) != raw:
+                    os.remove(tmp)
+                    raise ValueError("round trip mismatch")
+                os.replace(tmp, enc)
+            os.remove(old)
+            done += 1
+        except Exception as e:   # leave the plaintext in place, never lose a chat
+            kept += 1
+            _chat_note("kept plaintext %s: %s" % (cid, type(e).__name__))
+    _chat_note("startup: %d encrypted chats, %d converted, %d left as plaintext"
+               % (sum(1 for f in os.listdir(CHATS) if f.endswith(".enc")), done, kept))
 TTS_LOCK = threading.Semaphore(2)
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
        "proxy-authorization", "proxy-authenticate", "host", "content-length",
@@ -405,8 +525,100 @@ def _ascii_generate(text="", image="", font="Standard", width=80, background="li
         return "ASCII service failed: %s" % e
 
 
+# ---- book search: Anna's Archive catalog (Swarmholler) on the Linux box, downloads go to qBittorrent ----
+BOOKS_URL = os.environ.get("BOOKS_URL", "https://books.ghostifylab.com")
+BOOKS_TOKEN_FILE = os.path.join(HERE, "books-token.json")
+
+
+def _books(method, path, body=None, timeout=30):
+    import urllib.request, urllib.error
+    with open(BOOKS_TOKEN_FILE, encoding="utf-8") as fh:
+        tok = json.load(fh)
+    req = urllib.request.Request(BOOKS_URL + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"CF-Access-Client-Id": tok["client_id"], "CF-Access-Client-Secret": tok["client_secret"],
+                                          "Content-Type": "application/json", "User-Agent": "ghostifylab-gateway"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"null")
+        except ValueError:
+            return e.code, {"error": "HTTP %s" % e.code}
+
+
+def _mb(n):
+    try:
+        return "%.1f MB" % (int(n) / 1048576)
+    except (TypeError, ValueError):
+        return "?"
+
+
+def tool_book_search(query="", title="", author="", limit=8, lang="", format="", **k):
+    from urllib.parse import urlencode
+    if not (query or title or author):
+        return "Give a query, title or author."
+    code, rows = _books("GET", "/search?" + urlencode({"q": query, "title": title, "author": author, "lang": lang,
+                                                       "format": format, "limit": max(1, min(int(limit or 8), 20))}))
+    if code != 200:
+        return "Book search unavailable: %s" % ((rows or {}).get("error") if isinstance(rows, dict) else code)
+    if not rows:
+        return "No matches in the local catalog. Try fewer or different words, or the author's surname."
+    out = []
+    for i, r in enumerate(rows, 1):
+        bits = [str(r[k]) for k in ("year", "lang", "format") if r.get(k)]
+        out.append("%d. %s%s%s | md5=%s source_id=%s %s" % (
+            i, r.get("title", "?"), (" / " + r["author"]) if r.get("author") else "",
+            (" (" + ", ".join(bits) + ")") if bits else "", r.get("md5", "?"), r.get("source_id", "?"),
+            "[can download]" if r.get("downloadable") else "[no torrent mapped]"))
+    return "\n".join(out)
+
+
+def tool_book_get(md5="", source_id="", **k):
+    code, r = _books("POST", "/grab", {"md5": md5, "source_id": source_id})
+    if code != 202:
+        return "Could not queue that book: %s" % ((r or {}).get("error") if isinstance(r, dict) else code)
+    job = r["job"]
+    for _ in range(20):
+        time.sleep(2)
+        code, j = _books("GET", "/job?id=" + job)
+        if code == 200 and j.get("state") == "done":
+            x = j["result"]
+            return ("Sent to qBittorrent (%s). Only that file is selected; when it finishes it is checked and copied "
+                    "into the Unsorted books folder on the Linux box with a readable name." % _mb(x.get("size")))
+        if code == 200 and j.get("state") == "error":
+            return "That book could not be added: %s" % j.get("error")
+    return "Still finding the torrent for that book (job %s). Check again in a minute with book_status job=%s." % (job, job)
+
+
+def tool_book_status(job="", **k):
+    if job:
+        code, j = _books("GET", "/job?id=" + job)
+        if code != 200:
+            return "No such job."
+        if j.get("state") == "done":
+            return "Done: sent %s to qBittorrent." % j["result"].get("file")
+        return "Job is %s%s." % (j.get("state"), (": " + j["error"]) if j.get("error") else "")
+    code, st = _books("GET", "/status")
+    if code != 200 or not isinstance(st, dict):
+        return "Status unavailable: %s" % ((st or {}).get("error") if isinstance(st, dict) else code)
+    prog = {f["name"]: f.get("progress") for t in st.get("torrents", []) for f in t.get("files", [])}
+    lines = []
+    for b in reversed(st.get("books", [])[-15:]):
+        name = " - ".join(x for x in (b.get("author"), b.get("title")) if x) or b.get("md5")
+        if b.get("state") == "delivered":
+            lines.append("%s: done, in %s" % (name, b.get("path")))
+        elif b.get("state") == "downloading":
+            lines.append("%s: downloading %s%%" % (name, prog.get(b.get("file"), 0)))
+        else:
+            lines.append("%s: %s" % (name, b.get("state")))
+    return ("Finished books go to %s on the Linux box.\n" % st.get("folder")) + ("\n".join(lines) or "No books yet.")
+
+
 AGENT_FUNCS = {"get_datetime": tool_get_datetime, "calculator": tool_calculator, "read_file": tool_read_file,
-               "create_document": tool_create_document, "ascii_art": tool_ascii_art}
+               "create_document": tool_create_document, "ascii_art": tool_ascii_art,
+               "book_search": tool_book_search, "book_get": tool_book_get, "book_status": tool_book_status}
 AGENT_TOOLS = [
     _fn("get_datetime", "The current local date and time.", {}, []),
     _fn("calculator", "Evaluate an arithmetic expression exactly (+ - * / ** % //). Use for any math.",
@@ -430,6 +642,18 @@ AGENT_TOOLS = [
          "font": {"type": "string", "enum": ["Standard", "Banner", "Big", "Block", "Doom", "Lean", "Mini", "Script", "Shadow", "Slant", "Small", "Speed"]},
          "width": {"type": "integer", "description": "columns, 40-100 is best"},
          "background": {"type": "string", "enum": ["light", "dark"], "description": "the image's background"}}, []),
+    _fn("book_search", "Search the local Anna's Archive book catalog by words, title or author. Show the user the numbered "
+        "results (title, author, year, format) and let them pick. Keep md5 and source_id for book_get.",
+        {"query": {"type": "string", "description": "free words, or a 32-character MD5"},
+         "title": {"type": "string"}, "author": {"type": "string"},
+         "lang": {"type": "string", "description": "optional language code, e.g. en"},
+         "format": {"type": "string", "description": "optional file format, e.g. epub or pdf"},
+         "limit": {"type": "integer", "description": "results to return, default 8, max 20"}}, []),
+    _fn("book_get", "Download one book the user picked from book_search: sends just that file to qBittorrent on the Linux box. "
+        "Only call after the user chooses. Pass the md5 and source_id from the chosen result.",
+        {"md5": {"type": "string"}, "source_id": {"type": "string"}}, ["md5"]),
+    _fn("book_status", "Progress of books sent to qBittorrent, or the result of a book_get job that was still running.",
+        {"job": {"type": "string", "description": "job id from book_get, optional"}}, []),
 ]
 TOOL_FUNCS = {**WEB_FUNCS, **AGENT_FUNCS}
 TOOLS = WEB_TOOLS + AGENT_TOOLS
@@ -449,11 +673,6 @@ def prompt_raw(engine=None) -> str:
 def system_prompt(engine=None) -> str:
     text = prompt_raw(engine).strip()
     return text.replace("{date}", datetime.date.today().strftime("%A, %B %d, %Y"))
-
-
-# Optional extra HTTPS listener on a fixed LAN IP using a Tailscale cert; both unset -> skipped.
-TS_HOST = os.environ.get("GW_TS_HOST", "")
-LAN_IP = os.environ.get("GW_LAN_IP", "")
 
 
 # ---------- the package: model, speech recognizer, voice
@@ -1068,6 +1287,361 @@ def upstream(body: dict):
     return conn, conn.getresponse()
 
 
+
+# ---------- /home: live readouts for the ghostifylab.com home page ----------
+# The browser on ghostifylab.com calls chat.ghostifylab.com/home with its Cloudflare Access sign-in.
+# Full readouts and controls only for the site admin arriving through the tunnel; everyone else gets the engine.
+def _admins():
+    # who gets the full home page, search and controls: one email per line in home-admins.txt (kept out of the repo)
+    try:
+        return {x.strip().lower() for x in open(os.path.join(HERE, "home-admins.txt"), encoding="utf-8") if "@" in x}
+    except OSError:
+        return set()
+
+
+HOME_ADMINS = _admins()
+HOME_ORIGIN = "https://ghostifylab.com"
+MBX = ("127.0.0.1", 1422)
+
+
+def _local(method, host, port, path, body=None, headers=None, timeout=2.0):
+    try:
+        c = http.client.HTTPConnection(host, port, timeout=timeout)
+        c.request(method, path, body=body, headers=headers or {})
+        r = c.getresponse(); data = r.read(); c.close()
+        return r.status, data
+    except OSError:
+        return 0, b""
+
+
+def _music():
+    st, d = _local("GET", *MBX, "/nowplaying")
+    if st != 200:
+        return {"up": False}
+    try:
+        n = (json.loads(d) or {}).get("data") or {}
+    except ValueError:
+        return {"up": False}
+    st2, d2 = _local("GET", *MBX, "/player/status")
+    state = ""
+    try:
+        state = ((json.loads(d2) or {}).get("data") or {}).get("state", "") if st2 == 200 else ""
+    except ValueError:
+        pass
+    return {"up": True, "state": state or ("playing" if n.get("playing") else "paused"), "title": n.get("title") or "", "artist": n.get("artist") or "",
+            "album": n.get("album") or "", "duration": int(n.get("duration") or 0), "position": int(n.get("position") or 0), "at": int(time.time() * 1000),
+            "url": n.get("url") or ""}
+
+
+def _abs():
+    tf = os.path.join(HERE, "abs-token.txt")
+    if not os.path.exists(tf):
+        return {"up": _local("GET", "127.0.0.1", 13378, "/status")[0] == 200, "token": False}
+    tok = open(tf, encoding="utf-8").read().strip()
+    h = {"Authorization": "Bearer " + tok}
+    st, d = _local("GET", "127.0.0.1", 13378, "/api/me", headers=h, timeout=3)
+    if st != 200:
+        return {"up": st != 0, "token": True, "error": st}
+    try:
+        prog = [p for p in (json.loads(d).get("mediaProgress") or []) if not p.get("isFinished") and not p.get("hideFromContinueListening")]
+    except ValueError:
+        return {"up": True, "token": True}
+    if not prog:
+        return {"up": True, "token": True, "book": None}
+    p = max(prog, key=lambda x: x.get("lastUpdate") or 0)
+    st, d = _local("GET", "127.0.0.1", 13378, "/api/items/" + str(p.get("libraryItemId")), headers=h, timeout=3)
+    meta = {}
+    try:
+        meta = (json.loads(d).get("media") or {}).get("metadata") or {} if st == 200 else {}
+    except ValueError:
+        pass
+    dur, cur = float(p.get("duration") or 0), float(p.get("currentTime") or 0)
+    return {"up": True, "token": True, "book": {"title": meta.get("title") or "", "author": meta.get("authorName") or "",
+            "progress": float(p.get("progress") or 0), "left": max(0, int(dur - cur))}}
+
+
+def _disk():
+    import shutil
+    try:
+        u = shutil.disk_usage("D:\\")
+        return {"used": u.used, "total": u.total}
+    except OSError:
+        return None
+
+
+# Calibre's content server is on this PC at 1421 (the calibre.ghostifylab.com tunnel route) and can take
+# several seconds to answer, so it is checked in the background and /home reports the last result.
+CALIBRE = ("127.0.0.1", 1421)
+_cal = {"st": None, "t": 0.0, "busy": False}
+
+
+def _calibre_check(timeout=8):
+    st = _local("GET", *CALIBRE, "/", timeout=timeout)[0]
+    _cal.update(st="up" if 0 < st < 500 else "down", t=time.time(), busy=False)
+
+
+def _calibre(now=False):
+    if now:
+        _calibre_check()
+    elif not _cal["busy"] and time.time() - _cal["t"] > 30:
+        _cal["busy"] = True
+        threading.Thread(target=_calibre_check, daemon=True).start()
+    return _cal["st"] or "unknown"
+
+
+def _calibre_book():
+    """Book last opened in a Calibre viewer, from the library's own last_read_positions table (read-only)."""
+    import sqlite3
+    try:
+        cfg = os.path.join(os.environ.get("APPDATA", ""), "calibre", "global.py.json")
+        lib = json.load(open(cfg, encoding="utf-8")).get("library_path") or ""
+        db = sqlite3.connect("file:" + os.path.join(lib, "metadata.db").replace("\\", "/") + "?mode=ro", uri=True, timeout=2)
+        try:
+            r = db.execute("select l.book, l.format, l.pos_frac, l.epoch, b.title from last_read_positions l join books b on b.id = l.book "
+                           "order by l.epoch desc limit 1").fetchone()
+            if not r:
+                return None
+            au = [a for (a,) in db.execute("select a.name from books_authors_link x join authors a on a.id = x.author where x.book = ? order by x.id", (r[0],))]
+        finally:
+            db.close()
+        return {"id": r[0], "format": r[1], "progress": float(r[2] or 0), "at": int((r[3] or 0) * 1000), "title": r[4],
+                "author": " & ".join(au), "library": os.path.basename(lib.rstrip("\\/"))}
+    except Exception:
+        return None
+
+
+def _cfg(name):
+    try:
+        return json.load(open(os.path.join(HERE, name), encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _get_json(url, headers=None, timeout=4):
+    import urllib.request
+    r = urllib.request.Request(url, headers={"Accept": "application/json", **(headers or {})})
+    with urllib.request.urlopen(r, timeout=timeout) as f:
+        return json.load(f)
+
+
+# ---- Plex (status only: up, what's playing, newest addition). Settings in plex.json {url, token}.
+def _plex_label(m):
+    if m.get("type") == "episode":
+        return m.get("grandparentTitle") or m.get("title"), "S%sE%s · %s" % (m.get("parentIndex"), m.get("index"), m.get("title"))
+    if m.get("type") == "season":
+        return m.get("parentTitle") or m.get("title"), m.get("title")
+    return m.get("title"), str(m.get("year") or "")
+
+
+def _plex():
+    c = _cfg("plex.json")
+    if not c:
+        return None
+    h = {"X-Plex-Token": c["token"]}
+    try:
+        idn = _get_json(c["url"] + "/identity", h, 3)["MediaContainer"]
+    except Exception:
+        return {"up": False}
+    out = {"up": True, "version": idn.get("version"), "machine": idn.get("machineIdentifier"), "streams": [], "recent": None}
+    try:
+        for m in _get_json(c["url"] + "/status/sessions", h, 3)["MediaContainer"].get("Metadata") or []:
+            t, sub = _plex_label(m)
+            out["streams"].append({"title": t, "sub": sub, "user": (m.get("User") or {}).get("title") or "",
+                                   "state": (m.get("Player") or {}).get("state") or "", "progress": (m.get("viewOffset") or 0) / max(1, m.get("duration") or 1)})
+        ra = _get_json(c["url"] + "/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=1", h, 3)["MediaContainer"].get("Metadata") or []
+        if ra:
+            t, sub = _plex_label(ra[0])
+            out["recent"] = {"title": t, "sub": sub, "at": (ra[0].get("addedAt") or 0) * 1000, "key": ra[0].get("ratingKey")}
+    except Exception:
+        pass
+    return out
+
+
+# ---- Live search across services for the site's Jump box (admin only). Each source has a short time limit.
+FILES_ROOT = "D:\\ARCHIVE_MASTER"   # what files.ghostifylab.com serves
+
+
+def _s_files(q, admin=True):
+    c = _cfg("everything.json")
+    if not c:
+        return []
+    import base64, urllib.parse
+    auth = "Basic " + base64.b64encode((c["user"] + ":" + c["pass"]).encode()).decode()
+    # your own files only: skip Windows, installed programs and app data; friends see only the Files root
+    scope = ' !"C:\\Windows\\" !"C:\\Program Files" !"C:\\ProgramData\\" !"\\AppData\\" !"$Recycle.Bin"' if admin else ' path:"%s\\"' % FILES_ROOT
+    d = _get_json(c["url"] + "/?" + urllib.parse.urlencode({"search": q + scope, "json": 1, "count": 6, "path_column": 1}), {"Authorization": auth}, 3)
+    out = []
+    for r in d.get("results", []):
+        full = os.path.join(r.get("path") or "", r.get("name") or "")
+        inside = full.lower().startswith(FILES_ROOT.lower() + "\\")
+        if not inside and not admin:
+            continue
+        item = {"src": "files", "title": r.get("name"), "sub": r.get("path")}
+        if inside:
+            rel = full[len(FILES_ROOT) + 1:].replace("\\", "/")
+            item["url"] = "https://files.ghostifylab.com/files/" + urllib.parse.quote(rel) + ("/" if r.get("type") == "folder" else "")
+            item["sub"] = "/" + rel.rsplit("/", 1)[0] if "/" in rel else "/"
+        else:
+            item["path"] = full
+        out.append(item)
+    return out
+
+
+def _s_plex(q):
+    c = _cfg("plex.json")
+    if not c:
+        return []
+    import urllib.parse
+    h = {"X-Plex-Token": c["token"]}
+    mid = _get_json(c["url"] + "/identity", h, 3)["MediaContainer"].get("machineIdentifier")
+    d = _get_json(c["url"] + "/hubs/search?" + urllib.parse.urlencode({"query": q, "limit": 4}), h, 3)
+    out = []
+    for hub in d["MediaContainer"].get("Hub") or []:
+        if hub.get("type") not in ("movie", "show", "episode"):
+            continue
+        for m in hub.get("Metadata") or []:
+            t, sub = _plex_label(m)
+            out.append({"src": "plex", "title": t, "sub": sub, "url": "https://app.plex.tv/desktop/#!/server/%s/details?key=%%2Flibrary%%2Fmetadata%%2F%s" % (mid, m.get("ratingKey"))})
+    return out[:6]
+
+
+def _s_abs(q):
+    tf = os.path.join(HERE, "abs-token.txt")
+    if not os.path.exists(tf):
+        return []
+    import urllib.parse
+    h = {"Authorization": "Bearer " + open(tf, encoding="utf-8").read().strip()}
+    out = []
+    for lib in _get_json("http://127.0.0.1:13378/api/libraries", h, 3).get("libraries", []):
+        d = _get_json("http://127.0.0.1:13378/api/libraries/%s/search?%s" % (lib["id"], urllib.parse.urlencode({"q": q, "limit": 4})), h, 3)
+        for b in d.get("book") or d.get("podcast") or []:
+            it = b.get("libraryItem") or {}; md = ((it.get("media") or {}).get("metadata") or {})
+            out.append({"src": "audiobooks", "title": md.get("title"), "sub": md.get("authorName") or md.get("author") or "",
+                        "url": "https://audiobooks.ghostifylab.com/item/" + str(it.get("id"))})
+        for au in d.get("authors") or []:
+            out.append({"src": "audiobooks", "title": au.get("name"), "sub": "Author", "url": "https://audiobooks.ghostifylab.com/author/" + str(au.get("id"))})
+        for se in d.get("series") or []:
+            x = se.get("series") or se
+            out.append({"src": "audiobooks", "title": x.get("name"), "sub": "Series", "url": "https://audiobooks.ghostifylab.com/library/%s/series/%s" % (lib["id"], x.get("id"))})
+    return out[:6]
+
+
+def _s_calibre(q):
+    import sqlite3
+    cfg = os.path.join(os.environ.get("APPDATA", ""), "calibre", "global.py.json")
+    lib = json.load(open(cfg, encoding="utf-8")).get("library_path") or ""
+    db = sqlite3.connect("file:" + os.path.join(lib, "metadata.db").replace("\\", "/") + "?mode=ro", uri=True, timeout=2)
+    try:
+        like = "%" + q.replace("%", "") + "%"
+        rows = db.execute("select b.id, b.title, (select group_concat(a.name, ' & ') from books_authors_link x join authors a on a.id = x.author where x.book = b.id) "
+                          "from books b where b.title like ? or b.author_sort like ? order by b.last_modified desc limit 6", (like, like)).fetchall()
+    finally:
+        db.close()
+    name = os.path.basename(lib.rstrip("\\/"))
+    return [{"src": "calibre", "title": t, "sub": a or "", "url": "https://calibre.ghostifylab.com/#book_id=%d&library_id=%s&panel=book_details" % (i, name)} for i, t, a in rows]
+
+
+def _s_music(q):
+    import urllib.parse
+    st, d = _local("GET", *MBX, "/library/search?" + urllib.parse.urlencode({"q": q, "limit": 6}), timeout=3)
+    if st != 200:
+        return []
+    d = json.loads(d).get("data")
+    rows = d if isinstance(d, list) else (d or {}).get("tracks") or (d or {}).get("items") or (d or {}).get("results") or []
+    out = []
+    for r in rows[:6]:
+        g = lambda *k: next((r.get(x) for x in k if r.get(x)), "")
+        out.append({"src": "music", "title": g("title", "Title", "name"), "sub": " · ".join(x for x in (g("artist", "Artist"), g("album", "Album")) if x),
+                    "play": g("url", "file", "filePath", "path", "fileUrl")})
+    return out
+
+
+_who = {}   # email -> (time, {"admin", "keys"}), asked from the access worker
+
+
+def access_of(email):
+    """Which ghostifylab services this person has, from the access worker (cached 5 minutes)."""
+    email = (email or "").strip().lower()
+    if not email:
+        return None
+    hit = _who.get(email)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    try:
+        import urllib.parse
+        key = open(os.path.join(HERE, "gl-shared.txt"), encoding="utf-8").read().strip()
+        a = _get_json("https://access.ghostifylab.com/internal/services?e=" + urllib.parse.quote(email), {"X-GL-Key": key}, 4)
+        info = {"admin": bool(a.get("admin")), "keys": list(a.get("keys") or [])}
+    except Exception:
+        return hit[1] if hit else None
+    _who[email] = (time.time(), info)
+    return info
+
+
+def search_all(q, admin=True, keys=()):
+    q = (q or "").strip()[:80]
+    if len(q) < 2:
+        return {"q": q, "results": []}
+    src = {"music": _s_music, "audiobooks": _s_abs, "calibre": _s_calibre, "plex": _s_plex, "files": lambda x: _s_files(x, admin)}
+    if not admin:   # only the services this person can open; Plex isn't one of them
+        src = {k: f for k, f in src.items() if k in keys and k != "plex"}
+    res, err = {}, {}
+    def run(k, f):
+        try:
+            res[k] = f(q)
+        except Exception as e:
+            err[k] = type(e).__name__
+    th = [threading.Thread(target=run, args=(k, f), daemon=True) for k, f in src.items()]
+    for t in th: t.start()
+    for t in th: t.join(4)
+    out = [r for k in src for r in res.get(k, [])]
+    if not admin:   # playing on the PC is the admin's; others open MusicBee's page
+        for r in out:
+            if r.get("play"):
+                r.pop("play"); r["url"] = "https://music.ghostifylab.com/"
+    return {"q": q, "results": out, "failed": sorted(err)}
+
+
+REPLIES = {}   # email -> {"running", "done", "seen"}; see Handler.chat
+
+
+def replies_of(email):
+    r = REPLIES.get((email or "local").lower())
+    return {"writing": bool(r and r["running"] > 0), "unseen": bool(r and r["done"] > r["seen"])}
+
+
+def home_data(admin, check=""):
+    eng = current_engine()
+    out = {"admin": admin, "engine": eng, "at": int(time.time() * 1000)}
+    if not admin:
+        return out
+    res = {}
+    jobs = {"music": _music, "abs": _abs, "disk": _disk, "book": _calibre_book, "plex": _plex,
+            "calibre": lambda: _calibre(now=check == "calibre"),
+            "files": lambda: _local("GET", "127.0.0.1", 8088, "/", timeout=2)[0]}
+    th = [threading.Thread(target=lambda k=k, f=f: res.__setitem__(k, f()), daemon=True) for k, f in jobs.items()]
+    for t in th: t.start()
+    for t in th: t.join(9 if check else 4)
+    out.update({"music": res.get("music"), "abs": res.get("abs"), "disk": res.get("disk"),
+                "calibre": res.get("calibre") or "unknown", "book": res.get("book"), "plex": res.get("plex"),
+                "files": "up" if 0 < (res.get("files") or 0) < 500 else "down"})
+    return out
+
+
+def home_act(a):
+    act = a.get("act")
+    if act in ("playpause", "next", "previous"):
+        st, _ = _local("POST", *MBX, "/player/" + act, body=b"", headers={"Content-Length": "0"})
+    elif act == "playnow":
+        body = json.dumps({"url": str(a.get("url") or "")}).encode()
+        st, _ = _local("POST", *MBX, "/queue/playnow", body=body, headers={"Content-Type": "application/json"})
+    elif act == "seek":
+        body = json.dumps({"position": int(a.get("position") or 0)}).encode()
+        st, _ = _local("PUT", *MBX, "/player/position", body=body, headers={"Content-Type": "application/json"})
+    else:
+        return 400, {"error": "unknown action"}
+    return (200, {"ok": True, "music": _music()}) if 0 < st < 300 else (502, {"error": "MusicBee didn't accept that (" + str(st) + ")"})
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     server_version = "gateway"
@@ -1075,7 +1649,23 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
 
+    def access_email(self):
+        # Cloudflare injects this on every request that passed Access (chat app policy).
+        return self.headers.get("Cf-Access-Authenticated-User-Email") or None
+
+    def _via_tunnel(self) -> bool:
+        # The Cloudflare tunnel connects to 127.0.0.1; LAN/Tailscale peers land on a
+        # non-loopback local address. Loopback traffic is the tunnel (already behind
+        # Access) or a local process, so it needs no manual key.
+        try:
+            local = self.connection.getsockname()[0]
+        except Exception:
+            local = ""
+        return local in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
     def authed(self) -> bool:
+        if self._via_tunnel():
+            return True
         h = self.headers.get("Authorization", "")
         given = h[7:].strip() if h.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
         if given == KEY:
@@ -1095,14 +1685,66 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
+    def home_reply(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if self.headers.get("Origin") == HOME_ORIGIN:
+            self.send_header("Access-Control-Allow-Origin", HOME_ORIGIN)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+        self.send_header("Vary", "Origin")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def home_admin(self):
+        email = (self.headers.get("Cf-Access-Authenticated-User-Email") or "").strip().lower()
+        return self._via_tunnel() and email in HOME_ADMINS
+
     def do_GET(self):
         name = self.path.lstrip("/")
         if name in STATIC:
             with open(os.path.join(HERE, "web", STATIC[name][0]), "rb") as f:
                 return self.reply(200, f.read(), STATIC[name][1])
         if self.path in ("/", "/index.html"):
+            r = REPLIES.get((self.headers.get("Cf-Access-Authenticated-User-Email") or "local").lower())
+            if r:   # opening the chat page counts as seeing its replies
+                r["seen"] = time.time()
             with open(PAGE, "rb") as f:
                 return self.reply(200, f.read(), "text/html; charset=utf-8")
+        if self.path.startswith("/search?") or self.path.startswith("/__gl/search?"):
+            if not self._via_tunnel():
+                return self.home_reply(403, {"error": "sign in through ghostifylab"})
+            from urllib.parse import urlparse, parse_qs
+            q = (parse_qs(urlparse(self.path).query).get("q") or [""])[0]
+            if self.home_admin():
+                return self.home_reply(200, search_all(q))
+            who = access_of(self.headers.get("Cf-Access-Authenticated-User-Email", ""))
+            if not who or not who["keys"]:
+                return self.home_reply(403, {"error": "no access"})
+            return self.home_reply(200, search_all(q, who["admin"], who["keys"]))
+        if self.path == "/home/queue":   # MusicBee's queue, so a browser can play it on its own device
+            if not self._via_tunnel() and not self.authed():
+                return
+            if not self.home_admin():
+                return self.home_reply(403, {"error": "admin only"})
+            st, d = _local("GET", *MBX, "/queue?limit=200", timeout=4)
+            try:
+                q = json.loads(d).get("data") or {}
+            except ValueError:
+                q = {}
+            if st != 200:
+                return self.home_reply(502, {"error": "MusicBee didn't answer"})
+            return self.home_reply(200, {"current": q.get("currentIndex", 0), "tracks": [
+                {k: t.get(k) for k in ("url", "title", "artist", "album", "duration")} for t in q.get("tracks") or []]})
+        if self.path in ("/home", "/home?check=calibre"):
+            if not self._via_tunnel() and not self.authed():
+                return
+            adm = self.home_admin()
+            d = home_data(adm, "calibre" if adm and self.path.endswith("=calibre") else "")
+            d["replies"] = replies_of(self.headers.get("Cf-Access-Authenticated-User-Email"))
+            return self.home_reply(200, d)
         if self.path == "/status":
             if self.authed():
                 self.reply(200, json.dumps(status()).encode(), "application/json")
@@ -1131,29 +1773,45 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, fh.read(), ctype)
             except OSError:
                 return self.reply(404, b"not found", "text/plain")
+        if self.path == "/book/status":
+            if not self.authed():
+                return
+            try:
+                code, r = _books("GET", "/status")
+            except Exception as e:
+                code, r = 502, {"error": "book service unreachable: %s" % type(e).__name__}
+            return self.reply(code, json.dumps(r).encode(), "application/json")
+        if self.path.startswith("/book/job?id="):
+            if not self.authed():
+                return
+            try:
+                code, r = _books("GET", "/job?id=" + self.path.split("=", 1)[1][:24])
+            except Exception as e:
+                code, r = 502, {"error": "book service unreachable: %s" % type(e).__name__}
+            return self.reply(code, json.dumps(r).encode(), "application/json")
         if self.path == "/chats":
             if not self.authed():
                 return
             out = []
-            for f in os.listdir(CHATS):
-                if f.endswith(".json"):
-                    try:
-                        with open(os.path.join(CHATS, f), encoding="utf-8") as fh:
-                            c = json.load(fh)
-                        out.append({"id": c["id"], "title": c.get("title", ""), "updated": c.get("updated", 0)})
-                    except (OSError, ValueError, KeyError):
-                        pass
+            for cid in chat_ids():
+                try:
+                    c = json.loads(chat_read(cid))
+                    out.append({"id": c["id"], "title": c.get("title", ""), "updated": c.get("updated", 0)})
+                except Exception:
+                    pass
             out.sort(key=lambda c: c["updated"], reverse=True)
             return self.reply(200, json.dumps(out).encode(), "application/json")
         m = CHAT_ID.match(self.path)
         if m:
             if not self.authed():
                 return
-            path = os.path.join(CHATS, m.group(1) + ".json")
-            if not os.path.exists(path):
+            try:
+                raw = chat_read(m.group(1))
+            except Exception:
+                return self.reply(500, b'{"error":"chat could not be decrypted"}', "application/json")
+            if raw is None:
                 return self.reply(404, b'{"error":"no such chat"}', "application/json")
-            with open(path, "rb") as fh:
-                return self.reply(200, fh.read(), "application/json")
+            return self.reply(200, raw, "application/json")
         if self.path.split("?")[0] == "/prompt":
             if not self.authed():
                 return
@@ -1182,10 +1840,9 @@ class Handler(BaseHTTPRequestHandler):
                              if x.get("role") in ("user", "assistant")]
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.reply(400, b'{"error":"bad chat"}', "application/json")
-        tmp = os.path.join(CHATS, m.group(1) + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(c, fh, ensure_ascii=False)
-        os.replace(tmp, os.path.join(CHATS, m.group(1) + ".json"))
+        if CHAT_AEAD is None:   # never fall back to writing plaintext
+            return self.reply(503, b'{"error":"chat encryption unavailable"}', "application/json")
+        chat_write(m.group(1), json.dumps(c, ensure_ascii=False).encode("utf-8"))
         self.reply(200, b'{"ok":true}', "application/json")
 
     def do_DELETE(self):
@@ -1194,14 +1851,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, b"not found", "text/plain")
         if not self.authed():
             return
-        try:
-            os.remove(os.path.join(CHATS, m.group(1) + ".json"))
-        except OSError:
-            pass
+        for p in (_enc_path(m.group(1)), _old_path(m.group(1))):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
         self.reply(200, b'{"ok":true}', "application/json")
 
     def do_POST(self):
         data = self.body()
+        if self.path == "/home/act":   # text/plain JSON so the browser sends it without a preflight
+            if self.headers.get("Origin") not in (HOME_ORIGIN, None) or not self.home_admin():
+                return self.home_reply(403, {"error": "not allowed"})
+            try:
+                code, obj = home_act(json.loads(data or b"{}"))
+            except ValueError:
+                code, obj = 400, {"error": "bad request"}
+            return self.home_reply(code, obj)
+        if self.path == "/book":   # /book slash command: best downloadable match goes straight to qBittorrent
+            if not self.authed():
+                return
+            try:
+                a = json.loads(data or b"{}")
+                code, r = _books("POST", "/auto", {"q": str(a.get("query", "")), "lang": str(a.get("lang", "")),
+                                                   "format": str(a.get("format", ""))}, timeout=60)
+            except Exception as e:
+                code, r = 502, {"error": "book service unreachable: %s" % type(e).__name__}
+            return self.reply(code, json.dumps(r).encode(), "application/json")
         if self.path == "/obscura":
             if not self.authed():
                 return
@@ -1306,8 +1982,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.proxy(data)
         self.reply(404, b"not found", "text/plain")
 
-    # chat with our system prompt and tools; tool calls are run here
+    # Reply bookkeeping for the site's chat widget: counts only, per signed-in person, nothing about content.
     def chat(self, req: dict):
+        who = (self.headers.get("Cf-Access-Authenticated-User-Email") or "local").lower()
+        r = REPLIES.setdefault(who, {"running": 0, "done": 0.0, "seen": 0.0})
+        r["running"] += 1
+        delivered = False
+        try:
+            out = self._chat(req)
+            delivered = True
+            return out
+        finally:
+            r["running"] -= 1
+            r["done"] = time.time()
+            if delivered:          # the page was there to show it
+                r["seen"] = r["done"]
+
+    # chat with our system prompt and tools; tool calls are run here
+    def _chat(self, req: dict):
         msgs = list(req.get("messages") or [])
         eng = current_engine()
         # Web search: honor the page toggle when sent; otherwise default off for Narrative, on elsewhere.
@@ -1533,30 +2225,29 @@ if __name__ == "__main__":
         lan.socket = sc.wrap_socket(lan.socket, server_side=True, do_handshake_on_connect=False)
         threading.Thread(target=lan.serve_forever, daemon=True).start()
         print("home network https on port 9443", flush=True)
-    # Optional: also answer on a fixed LAN IP (port 443) with the Tailscale-issued cert for GW_TS_HOST,
-    # so one URL works on both the home network and the tailnet. Set GW_TS_HOST and GW_LAN_IP to enable.
+    # Same address everywhere: https://desktop.tail688ed1.ts.net also answers on the home network (port 443),
+    # using the certificate Tailscale issues for that name. Home devices find it through a DNS entry on the router.
     tsc, tsk = os.path.join(HERE, "web", "ts-cert.pem"), os.path.join(HERE, "web", "ts-key.pem")
 
     def renew_ts_cert():
         subprocess.run([r"C:\Program Files\Tailscale\tailscale.exe", "cert", "--cert-file", tsc, "--key-file", tsk,
-                        TS_HOST], capture_output=True, timeout=120,
+                        "desktop.tail688ed1.ts.net"], capture_output=True, timeout=120,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
-        if TS_HOST:
-            renew_ts_cert()
+        renew_ts_cert()
     except Exception as e:
         sys.stderr.write("tailscale cert: %s\n" % e)
-    if TS_HOST and LAN_IP and os.path.exists(tsc) and os.path.exists(tsk):
+    if os.path.exists(tsc) and os.path.exists(tsk):
         import ssl
         import time as _t
         tsctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tsctx.load_cert_chain(tsc, tsk)
         try:
-            home = ThreadingHTTPServer((LAN_IP, 443), Handler)
+            home = ThreadingHTTPServer(("192.168.0.70", 443), Handler)
             home.daemon_threads = True
             home.socket = tsctx.wrap_socket(home.socket, server_side=True, do_handshake_on_connect=False)
             threading.Thread(target=home.serve_forever, daemon=True).start()
-            print("home network https on %s:443 as %s" % (LAN_IP, TS_HOST), flush=True)
+            print("home network https on 192.168.0.70:443 as desktop.tail688ed1.ts.net", flush=True)
 
             def keep_fresh():                     # Tailscale certificates last 90 days; check daily
                 while True:
@@ -1572,6 +2263,10 @@ if __name__ == "__main__":
     if live_group() is not None:          # a model is already up (launcher or survived a restart)
         STATE["want_model"] = True
     threading.Thread(target=watchdog, daemon=True).start()
+    try:
+        migrate_chats()
+    except Exception as e:
+        _chat_note("migration error: %s" % type(e).__name__)
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     print("gateway on port %d, tools: %s" % (PORT, ", ".join(TOOL_FUNCS) or "none"), flush=True)
