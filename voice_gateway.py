@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -244,11 +245,39 @@ def _ceval(node):
     raise ValueError("unsupported expression")
 
 
+_OPSYM = {_ast.Add: "+", _ast.Sub: "-", _ast.Mult: "*", _ast.Div: "/", _ast.Pow: "**", _ast.Mod: "%", _ast.FloorDiv: "//"}
+
+
+def _cfmt(v):
+    if isinstance(v, float) and v.is_integer() and abs(v) < 1e15:
+        v = int(v)
+    return "{:,}".format(v) if isinstance(v, int) else repr(v)
+
+
 def tool_calculator(expression="", **k):
+    """Exact result plus each step, so the model can quote steps instead of redoing them."""
     try:
-        return str(_ceval(_ast.parse(str(expression), mode="eval").body))
+        body = _ast.parse(str(expression), mode="eval").body
+        val = _ceval(body)
     except Exception:
         return "Could not evaluate: %r" % expression
+    steps = []
+
+    def walk(n):
+        if isinstance(n, _ast.BinOp) and type(n.op) in _OPSYM:
+            a, b = walk(n.left), walk(n.right)
+            v = _OPS[type(n.op)](a, b)
+            steps.append("%s %s %s = %s" % (_cfmt(a), _OPSYM[type(n.op)], _cfmt(b), _cfmt(v)))
+            return v
+        return _ceval(n)
+    try:
+        walk(body)
+    except Exception:
+        steps = []
+    out = "Result: %s" % _cfmt(val)
+    if len(steps) > 1:
+        out += "\nSteps (exact; quote these, do not recompute): " + "; ".join(steps[:8])
+    return out
 
 
 def _safe_under_root(path):
@@ -446,8 +475,8 @@ def tool_create_document(filename="", content="", format="", **k):
     with open(path, "wb") as fh:
         fh.write(data)
     rel = "docs/" + name
-    return ("Saved %s (%d bytes) on the PC in agent-files\\docs. Give the user this download link exactly, as a markdown link: "
-            "[%s](/file?p=%s)" % (name, len(data), name, rel.replace(" ", "%20")))
+    return ("Saved %s (%d bytes). The page shows the user a download card for it. Tell them it is ready by name; if you give a link, "
+            "copy this exactly: [%s](/file?p=%s)" % (name, len(data), name, rel.replace(" ", "%20")))
 
 
 def ascii_lookup(subject, pick=1):
@@ -1259,6 +1288,43 @@ def run_tool(name: str, args_json: str) -> str:
     return result
 
 
+# When a request plainly needs a tool, the first round offers only that tool and requires a call,
+# because the model otherwise answers from memory (made-up weather, a file link with no file, sums done in its head).
+_URL = re.compile(r"https?://\S+")
+INTENTS = [
+    ("create_document", re.compile(r"\b(make|create|write|generate|save|export|draft|turn|put|give)\b.{0,80}(\b(docx|word doc(ument)?|document|markdown file|text file|csv|spreadsheet|html (page|file)|json file|pdf)\b|\.(md|txt|csv|json|html|docx)\b|\b(as|to|into) a (downloadable )?file\b|\bdownloadable\b)", re.I | re.S)),
+    ("ascii_art", re.compile(r"\bascii\b", re.I)),
+    ("web_weather", re.compile(r"\b(weather|forecast|temperature outside|is it (going to )?(rain|snow)|how (hot|cold) is it)\b", re.I)),
+    ("web_news", re.compile(r"\b(news|headlines?|what happened (today|this week|yesterday))\b", re.I)),
+    ("web_fetch", re.compile(r"\b(fetch|open|read|summari[sz]e|look at|check|what does|what's on|go to|visit)\b.{0,60}https?://", re.I | re.S)),
+    ("book_status", re.compile(r"\bbook(s)?\b.{0,30}\b(status|progress|downloads?)\b|\b(status|progress)\b.{0,30}\bbook", re.I)),
+    ("book_search", re.compile(r"\b(book catalog|search (the )?(catalog|archive)|find (me )?(the |a )?book|anna'?s archive)\b", re.I)),
+    ("calculator", re.compile(r"(\d[\d,.]*\s*(\*\*|[*x×/^+\-−%])\s*\(?\d)|\b(calculate|compute|square root|percent of|\d+\s*% of)\b", re.I)),
+    ("get_datetime", re.compile(r"\bwhat('s| is)? (the )?(date|time|day)\b|\btoday'?s date\b|\bwhat time is it\b", re.I)),
+]
+
+
+def forced_tool(text, offered):
+    names = {t["function"]["name"] for t in offered}
+    t = str(text or "")
+    if t.startswith("/"):
+        return None
+    for name, rx in INTENTS:
+        if name in names and rx.search(t):
+            if name == "calculator" and len(re.findall(r"\d", t)) < 3:
+                continue
+            return name
+    if "web_fetch" in names and _URL.search(t) and len(t) < 400:
+        return "web_fetch"
+    return None
+
+
+TOOL_NOTE = ("\n\nTools: a tool result exists only when you call the tool in this turn. Never invent a file link, a download, "
+             "weather, news, the contents of a web page, a book result, or the result of a calculation: call the tool. "
+             "Earlier replies in this chat are not tool results. When a document is made, the page shows its download card; "
+             "say it is ready by name. When a tool returns a number, give that number; do not redo or show the math yourself.")
+
+
 TEXT_CALL = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.S)
 
 
@@ -1301,6 +1367,15 @@ def _admins():
 
 HOME_ADMINS = _admins()
 HOME_ORIGIN = "https://ghostifylab.com"
+
+
+def home_origin_ok(o):
+    """The site and every ghostifylab subdomain (chat page, service bars) may use /home."""
+    return o == HOME_ORIGIN or bool(o and o.startswith("https://") and o.endswith(".ghostifylab.com") and "/" not in o[8:])
+
+
+# What the site tab is playing on its own device, so other ghostifylab pages can show and control it.
+DEVICE = {}   # email -> {"np": {...}, "t": time, "cmds": [..]}
 MBX = ("127.0.0.1", 1422)
 
 
@@ -1602,6 +1677,111 @@ def search_all(q, admin=True, keys=()):
     return {"q": q, "results": out, "failed": sorted(err)}
 
 
+
+# Replies run as jobs: the model keeps writing when the page closes, and the finished reply is saved
+# into the chat it was asked in. The page's Stop cancels the job. Nothing here logs or keeps content
+# beyond the reply itself, which goes only into that chat.
+JOBS = {}            # chat id -> ReplyJob (the latest one for that chat)
+JOBS_LOCK = threading.Lock()
+CHAT_LOCKS = {}      # chat id -> lock, so the gateway's save and the page's PUT never overwrite each other
+
+
+def chat_lock(cid):
+    with JOBS_LOCK:
+        return CHAT_LOCKS.setdefault(cid, threading.Lock())
+
+
+class ReplyJob:
+    def __init__(self, cid, who):
+        self.cid, self.who = cid, who
+        self.chunks, self.text, self.files = [], "", []
+        self.status, self.headers, self.error = None, [], None
+        self.done = self.cancelled = False
+        self.cond = threading.Condition()
+        self.started = time.time()
+        self.n0 = None                  # stored message count when the job began (question already saved)
+
+    # the parts of a request handler that Handler._chat uses
+    def send_response(self, code, msg=None):
+        self.status = code
+
+    def send_header(self, k, v):
+        self.headers.append((k, v))
+
+    def end_headers(self):
+        with self.cond:
+            self.cond.notify_all()
+
+    def reply(self, code, body, ctype):
+        with self.cond:
+            self.status, self.error, self.ctype = code, body, ctype
+            self.cond.notify_all()
+
+    @property
+    def wfile(self):
+        return self
+
+    def flush(self):
+        pass
+
+    def write(self, b):
+        if self.cancelled:
+            raise OSError("cancelled")
+        for line in b.split(b"\n"):
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            try:
+                d = json.loads(line[5:].strip())
+            except ValueError:
+                continue
+            if isinstance(d, dict):
+                if d.get("gw_file"):
+                    self.files.append(d["gw_file"])
+                try:
+                    self.text += d["choices"][0]["delta"].get("content") or ""
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    pass
+        with self.cond:
+            self.chunks.append(b)
+            self.cond.notify_all()
+
+    def finish(self):
+        with self.cond:
+            self.done = True
+            self.cond.notify_all()
+
+    def reply_text(self):
+        t = self.text
+        for f in self.files:
+            if f.get("rel") and f["rel"] not in t:
+                t += "\n\n[%s](/file?p=%s)" % (f.get("name") or f["rel"].split("/")[-1], f["rel"].replace(" ", "%20"))
+        return t
+
+
+def save_unattended(job):
+    """If the page did not save the reply (it was closed), add it to the stored chat."""
+    time.sleep(4)                       # let a page that is still open save first
+    if job.cancelled or not job.reply_text().strip() or CHAT_AEAD is None:
+        return
+    try:
+        with chat_lock(job.cid):
+            raw = chat_read(job.cid)
+            if raw is None:
+                return
+            c = json.loads(raw)
+            msgs = c.get("messages") or []
+            if not msgs or msgs[-1].get("role") != "user":
+                return                  # the page saved it
+            if job.n0 is not None and len(msgs) != job.n0:
+                return                  # the chat changed (a newer question); that job saves its own reply
+            msgs.append({"role": "assistant", "content": job.reply_text()})
+            c["messages"], c["updated"] = msgs, int(time.time() * 1000)
+            chat_write(job.cid, json.dumps(c, ensure_ascii=False).encode("utf-8"))
+        _chat_note("reply saved for a closed page")
+    except Exception as e:
+        _chat_note("unattended save error: %s" % type(e).__name__)
+
 REPLIES = {}   # email -> {"running", "done", "seen"}; see Handler.chat
 
 
@@ -1691,8 +1871,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        if self.headers.get("Origin") == HOME_ORIGIN:
-            self.send_header("Access-Control-Allow-Origin", HOME_ORIGIN)
+        if home_origin_ok(self.headers.get("Origin")):
+            self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin"))
             self.send_header("Access-Control-Allow-Credentials", "true")
         self.send_header("Vary", "Origin")
         self.end_headers()
@@ -1744,6 +1924,9 @@ class Handler(BaseHTTPRequestHandler):
             adm = self.home_admin()
             d = home_data(adm, "calibre" if adm and self.path.endswith("=calibre") else "")
             d["replies"] = replies_of(self.headers.get("Cf-Access-Authenticated-User-Email"))
+            dv = DEVICE.get((self.headers.get("Cf-Access-Authenticated-User-Email") or "local").lower())
+            if adm and dv and dv["np"] and time.time() - dv["t"] < 15:
+                d["device"] = dv["np"]
             return self.home_reply(200, d)
         if self.path == "/status":
             if self.authed():
@@ -1767,12 +1950,30 @@ class Handler(BaseHTTPRequestHandler):
             if full is None or not os.path.isfile(full):
                 return self.reply(404, b"not found", "text/plain")
             import mimetypes
-            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            ext = os.path.splitext(full)[1].lower()
+            ctype = {".md": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8",
+                     ".json": "application/json; charset=utf-8", ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8"}.get(ext) \
+                or mimetypes.guess_type(full)[0] or "application/octet-stream"
+            want_dl = "dl=1" in self.path or not (ctype.startswith(("text/", "image/", "application/json", "application/pdf", "audio/", "video/")))
             try:
                 with open(full, "rb") as fh:
-                    return self.reply(200, fh.read(), ctype)
+                    body = fh.read()
             except OSError:
                 return self.reply(404, b"not found", "text/plain")
+            name = os.path.basename(full)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "sandbox")      # a made page can't run scripts on this site
+            self.send_header("Content-Disposition", "%s; filename*=UTF-8''%s" % ("attachment" if want_dl else "inline", urllib.parse.quote(name)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+            return
         if self.path == "/book/status":
             if not self.authed():
                 return
@@ -1789,6 +1990,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 code, r = 502, {"error": "book service unreachable: %s" % type(e).__name__}
             return self.reply(code, json.dumps(r).encode(), "application/json")
+        if self.path.split("?")[0] == "/chat/job":
+            if not self.authed():
+                return
+            from urllib.parse import parse_qs, urlparse
+            cid = (parse_qs(urlparse(self.path).query).get("id") or [""])[0]
+            who = (self.headers.get("Cf-Access-Authenticated-User-Email") or "local").lower()
+            job = JOBS.get(cid)
+            if not job or job.who != who or (job.done and time.time() - job.started > 3600):
+                return self.reply(200, b'{"state":"none"}', "application/json")
+            st = "stopped" if job.cancelled else "done" if job.done else "running"
+            return self.reply(200, json.dumps({"state": st, "text": job.reply_text()}).encode(), "application/json")
         if self.path == "/chats":
             if not self.authed():
                 return
@@ -1842,7 +2054,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, b'{"error":"bad chat"}', "application/json")
         if CHAT_AEAD is None:   # never fall back to writing plaintext
             return self.reply(503, b'{"error":"chat encryption unavailable"}', "application/json")
-        chat_write(m.group(1), json.dumps(c, ensure_ascii=False).encode("utf-8"))
+        with chat_lock(m.group(1)):
+            chat_write(m.group(1), json.dumps(c, ensure_ascii=False).encode("utf-8"))
         self.reply(200, b'{"ok":true}', "application/json")
 
     def do_DELETE(self):
@@ -1860,13 +2073,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = self.body()
-        if self.path == "/home/act":   # text/plain JSON so the browser sends it without a preflight
-            if self.headers.get("Origin") not in (HOME_ORIGIN, None) or not self.home_admin():
+        if self.path in ("/home/act", "/home/np"):   # text/plain JSON so the browser sends it without a preflight
+            o = self.headers.get("Origin")
+            if (o is not None and not home_origin_ok(o)) or not self.home_admin():
                 return self.home_reply(403, {"error": "not allowed"})
             try:
-                code, obj = home_act(json.loads(data or b"{}"))
+                a = json.loads(data or b"{}")
             except ValueError:
-                code, obj = 400, {"error": "bad request"}
+                return self.home_reply(400, {"error": "bad request"})
+            d = DEVICE.setdefault((self.headers.get("Cf-Access-Authenticated-User-Email") or "local").lower(), {"np": None, "t": 0.0, "cmds": []})
+            if self.path == "/home/np":   # the site tab reports; it gets back anything other pages asked it to do
+                np_ = a.get("np")
+                d["np"] = {k: np_.get(k) for k in ("title", "artist", "album", "playing", "pos", "dur")} if isinstance(np_, dict) else None
+                d["t"] = time.time()
+                cmds, d["cmds"] = d["cmds"], []
+                return self.home_reply(200, {"cmds": cmds})
+            if str(a.get("act", "")).startswith("dev-"):   # for the device playing in the site tab
+                if a["act"] not in ("dev-toggle", "dev-next", "dev-prev"):
+                    return self.home_reply(400, {"error": "unknown action"})
+                d["cmds"] = (d["cmds"] + [a["act"][4:]])[-5:]
+                return self.home_reply(200, {"ok": True, "queued": True})
+            code, obj = home_act(a)
             return self.home_reply(code, obj)
         if self.path == "/book":   # /book slash command: best downloadable match goes straight to qBittorrent
             if not self.authed():
@@ -1969,6 +2196,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, transcribe(data), "application/json")
             except OSError as e:
                 return self.reply(502, json.dumps({"error": "speech recognizer not reachable: %s" % e}).encode(), "application/json")
+        if self.path == "/chat/stop":
+            if not self.authed():
+                return
+            try:
+                cid = str(json.loads(data or b"{}").get("id", ""))
+            except (ValueError, AttributeError):
+                cid = ""
+            who = (self.headers.get("Cf-Access-Authenticated-User-Email") or "local").lower()
+            job = JOBS.get(cid)
+            if job and job.who == who and not job.done:
+                job.cancelled = True
+                with job.cond:
+                    job.cond.notify_all()
+            return self.reply(200, b'{"ok":true}', "application/json")
         if self.path.startswith("/v1/"):
             if not self.authed():
                 return
@@ -1984,7 +2225,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # Reply bookkeeping for the site's chat widget: counts only, per signed-in person, nothing about content.
     def chat(self, req: dict):
+        cid = str(req.pop("chat_id", "") or "")
         who = (self.headers.get("Cf-Access-Authenticated-User-Email") or "local").lower()
+        if req.get("stream") and re.fullmatch(r"[a-z0-9]{4,40}", cid):
+            return self.chat_job(req, cid, who)
         r = REPLIES.setdefault(who, {"running": 0, "done": 0.0, "seen": 0.0})
         r["running"] += 1
         delivered = False
@@ -1998,6 +2242,68 @@ class Handler(BaseHTTPRequestHandler):
             if delivered:          # the page was there to show it
                 r["seen"] = r["done"]
 
+    def chat_job(self, req, cid, who):
+        job = ReplyJob(cid, who)
+        try:
+            with chat_lock(cid):
+                raw = chat_read(cid) if CHAT_AEAD is not None else None
+            if raw is not None:
+                job.n0 = len(json.loads(raw).get("messages") or [])
+        except Exception:
+            pass
+        with JOBS_LOCK:
+            prev = JOBS.get(cid)
+            if prev and not prev.done:
+                prev.cancelled = True           # a new question in the same chat replaces the old reply
+            JOBS[cid] = job
+        rep = REPLIES.setdefault(who, {"running": 0, "done": 0.0, "seen": 0.0})
+        rep["running"] += 1
+        state = {"delivered": False}
+
+        def run():
+            try:
+                Handler._chat(job, req)
+            except Exception as e:
+                _chat_note("reply job error: %s" % type(e).__name__)
+            finally:
+                job.finish()
+                rep["running"] -= 1
+                rep["done"] = time.time()
+                if state["delivered"]:
+                    rep["seen"] = rep["done"]
+                save_unattended(job)
+        threading.Thread(target=run, daemon=True).start()
+        self.follow(job, state)
+
+    def follow(self, job, state=None, start=0):
+        """Stream a job to this page from chunk `start`. If the page goes away, the job keeps running."""
+        with job.cond:
+            while job.status is None and job.error is None and not job.done:
+                job.cond.wait(30)
+        if job.error is not None or (job.done and job.status is None):
+            return self.reply(job.status or 502, job.error or b'{"error":"no reply"}', getattr(job, "ctype", "application/json"))
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            i = start
+            while True:
+                with job.cond:
+                    while i >= len(job.chunks) and not job.done:
+                        job.cond.wait(15)
+                    part, done = job.chunks[i:], job.done
+                for b in part:
+                    self.wfile.write(b)
+                i += len(part)
+                self.wfile.flush()
+                if done and i >= len(job.chunks):
+                    break
+            if state is not None:
+                state["delivered"] = True
+        except OSError:
+            pass                                  # page closed; the reply continues and is saved
+
     # chat with our system prompt and tools; tool calls are run here
     def _chat(self, req: dict):
         msgs = list(req.get("messages") or [])
@@ -2008,6 +2314,13 @@ class Handler(BaseHTTPRequestHandler):
         sp = system_prompt(eng)
         if sp and not any(m.get("role") == "system" for m in msgs):
             msgs.insert(0, {"role": "system", "content": sp})
+        if msgs and msgs[0].get("role") == "system":
+            msgs[0] = dict(msgs[0], content=str(msgs[0].get("content") or "") + TOOL_NOTE)
+        else:
+            msgs.insert(0, {"role": "system", "content": TOOL_NOTE.strip()})
+        last_user = next((m.get("content") for m in reversed(msgs) if m.get("role") == "user"), "")
+        if isinstance(last_user, list):
+            last_user = " ".join(x.get("text", "") for x in last_user if isinstance(x, dict))
         stream = bool(req.get("stream"))
         started = False
 
@@ -2033,10 +2346,21 @@ class Handler(BaseHTTPRequestHandler):
                 body = dict(req, messages=msgs, stream=stream)
                 if tools_on:
                     body["tools"] = offered
+                    force = forced_tool(last_user, offered) if rnd == 0 else None
+                    if force:
+                        body["tools"] = [t for t in offered if t["function"]["name"] == force]
+                        body["tool_choice"] = "required"
                 try:
                     conn, r = upstream(body)
                 except OSError as e:
                     return self.reply(502, json.dumps({"error": "model server not reachable: %s" % e}).encode(), "application/json")
+                if r.status != 200 and body.get("tool_choice"):     # server doesn't take tool_choice: offer the one tool only
+                    r.read(); conn.close()
+                    body.pop("tool_choice", None)
+                    try:
+                        conn, r = upstream(body)
+                    except OSError as e:
+                        return self.reply(502, json.dumps({"error": "model server not reachable: %s" % e}).encode(), "application/json")
                 if r.status != 200:
                     err = r.read()
                     conn.close()
@@ -2046,6 +2370,8 @@ class Handler(BaseHTTPRequestHandler):
                     buf = b""
                     think_open = False
                     while True:
+                        if getattr(self, "cancelled", False):
+                            break
                         chunk = r.read1(8192)
                         if not chunk:
                             break
@@ -2112,7 +2438,7 @@ class Handler(BaseHTTPRequestHandler):
                         content = "" if calls else content
                     if not calls:
                         return self.reply(200, json.dumps(j).encode(), "application/json")
-                if not calls:
+                if not calls or getattr(self, "cancelled", False):
                     break
                 if rnd == LAST:
                     break
@@ -2136,6 +2462,10 @@ class Handler(BaseHTTPRequestHandler):
                                 label = re.sub(r"^https?://(www\.)?", "", label).split("/")[0]
                             sse({"gw_status": "%s: %s" % (name.replace("web_", ""), label[:60])})
                         result = run_tool(name, args)
+                        fm = re.search(r"\]\(/file\?p=([^)\s]+)\)", str(result))
+                        if stream and fm:
+                            rel = fm.group(1).replace("%20", " ")
+                            sse({"gw_file": {"name": rel.split("/")[-1], "rel": rel}})
                     msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
             if stream:
                 sse(b"[DONE]")
