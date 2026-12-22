@@ -20,13 +20,13 @@
   /* Same tokens as ghostifylab.com (app/style.css): warm gray faceplate, one orange. */
   :root, [data-theme=light] {
     color-scheme:light;
-    --bg:#e4e1da; --panel:#f5f4f0; --panel2:#ecebe6; --sunk:#e1dfd9; --ink:#1c1b19; --ink2:#5d5a54; --ink3:#8b877f;
+    --bg:#e4e1da; --panel:#f5f4f0; --panel2:#ecebe6; --sunk:#e1dfd9; --ink:#1c1b19; --ink2:#5d5a54; --ink3:#68645d;
     --line:rgba(28,27,25,.10); --line2:rgba(28,27,25,.18); --acc:#e2542b; --acc2:#c9441e; --on-acc:#fff;
     --up:#3e9e4b; --down:#d4432a; --busy:#e39b2f; --hi:rgba(255,255,255,.7); --shade:rgba(28,27,25,.08); --off:#b9b5ad;
   }
   [data-theme=dark] {
     color-scheme:dark;
-    --bg:#0f0f0e; --panel:#1c1b19; --panel2:#24231f; --sunk:#111110; --ink:#ebe9e4; --ink2:#a7a39b; --ink3:#76736c;
+    --bg:#0f0f0e; --panel:#1c1b19; --panel2:#24231f; --sunk:#111110; --ink:#ebe9e4; --ink2:#a7a39b; --ink3:#88847c;
     --line:rgba(235,233,228,.08); --line2:rgba(235,233,228,.15); --acc:#ef6334; --acc2:#ff7a4d; --on-acc:#fff;
     --up:#5cbf68; --down:#ef5a3f; --busy:#f0ad45; --hi:rgba(255,255,255,.04); --shade:rgba(0,0,0,.3); --off:#4a4a45;
   }
@@ -1521,7 +1521,9 @@ const ENGDESC = {
 };
 function updateEngDesc() { const e = $('engdesc'); if (e) e.textContent = ENGDESC[engsel.value] || ''; }
 function updatePNote() { const f = $('pfor'); if (f) f.textContent = 'For ' + engsel.value.charAt(0).toUpperCase() + engsel.value.slice(1) + '. Edit and save.'; const n = $('pnote'); if (n) n.textContent = pengsel.value === 'narrative' ? 'Storytelling engine: it honors this system prompt, but keep it light - heavy rules can flatten the prose.' : ''; }
-async function loadPrompt() { updatePNote(); try { const r = await api('/prompt?engine=' + pengsel.value); if (r.ok) { const j = await r.json(); ptext.value = j.text || ''; } } catch {} }
+let promptFor = null;   // the engine whose prompt is in the box; Save writes to that engine only
+async function loadPrompt() { updatePNote(); const e = pengsel.value; promptFor = null; $('psave').disabled = true;
+  try { const r = await api('/prompt?engine=' + e); if (r.ok) { const j = await r.json(); if (pengsel.value !== e) return; ptext.value = j.text || ''; promptFor = j.engine; $('psave').disabled = false; } } catch {} }
 $('pload').onclick = loadPrompt;
 $('mrestart').onclick = async () => {   // reload the current engine's model, e.g. after a hang
   if (!await ask('Restart the model? Chat is unavailable for about 30 to 60 seconds.', { ok: 'Restart' })) return;
@@ -1532,7 +1534,7 @@ $('mrestart').onclick = async () => {   // reload the current engine's model, e.
   } catch { return; }
   showPkg(await pkgStatus()); watchEngine();
 };
-$('psave').onclick = async () => { try { const r = await api('/prompt', { method: 'POST', body: JSON.stringify({ engine: pengsel.value, text: ptext.value }) }); $('pmsg').textContent = r.ok ? 'Saved' : 'Failed'; } catch { $('pmsg').textContent = 'Failed'; } setTimeout(() => { $('pmsg').textContent = ''; }, 1600); };
+$('psave').onclick = async () => { if (!promptFor || promptFor !== pengsel.value) { loadPrompt(); return; } try { const r = await api('/prompt', { method: 'POST', body: JSON.stringify({ engine: promptFor, text: ptext.value }) }); $('pmsg').textContent = r.ok ? 'Saved' : 'Failed'; } catch { $('pmsg').textContent = 'Failed'; } setTimeout(() => { $('pmsg').textContent = ''; }, 1600); };
 const engsel = $('engsel');
 function watchEngine() { clearInterval(pkgPoll); pkgPoll = setInterval(async () => { const st = await pkgStatus(); showPkg(st); if (st && !st.model_busy && !st.busy) clearInterval(pkgPoll); }, 2500); }
 const EGRP = { vanilla: 'strata', uncensored: 'unbound', narrative: 'unbound', sc117: 'sc117' };
@@ -1547,6 +1549,9 @@ engsel.onchange = async () => {
   try { await api('/engine', { method: 'POST', body: JSON.stringify({ engine: which }) }); } catch {}
   showPkg(await pkgStatus()); if (!instant) watchEngine();
 };
+// wake the model while the person is still typing: it goes cold after a few idle minutes
+const wake = () => { if (!document.hidden) api('/warm', { method: 'POST' }).catch(() => {}); };
+wake(); document.addEventListener('visibilitychange', wake);
 document.addEventListener('pointerdown', e => {
   if (!panel.classList.contains('open')) return;
   if (panel.contains(e.target) || gear.contains(e.target)) return;

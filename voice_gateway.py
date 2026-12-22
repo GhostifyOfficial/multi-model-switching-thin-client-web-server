@@ -165,12 +165,88 @@ HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrad
        "proxy-authorization", "proxy-authenticate", "host", "content-length",
        "origin", "referer", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"}
 
+# ---------- X / Twitter posts through the public FxTwitter API (no key, no login)
+X_URL = re.compile(r"https?://(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx|twittpr)\.com/(?:i/(?:web/)?|\w{1,15}/)status(?:es)?/(\d{1,20})", re.I)
+X_PROFILE = re.compile(r"(?:https?://(?:www\.|mobile\.)?(?:x|twitter|fxtwitter)\.com/|@|^)(\w{1,15})/?(?:\?\S*)?$", re.I)
+
+
+def _fx(path):
+    import urllib.request
+    import urllib.error
+    q = urllib.request.Request("https://api.fxtwitter.com/2/" + path, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(q, timeout=12) as r:
+            return json.loads(r.read(3_000_000))
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read(100_000))
+        except ValueError:
+            return {"code": e.code}
+
+
+def _fx_post(p, quoted=False):
+    a = p.get("author") or {}
+    out = ["%s%s (@%s), %s" % ("Quoted post by " if quoted else "", a.get("name"), a.get("screen_name"), p.get("created_at")), p.get("text") or "(no text)"]
+    art = p.get("article") or {}
+    if art.get("title"):
+        out.append("Article: %s. %s" % (art["title"], art.get("preview_text") or ""))
+    for m in ((p.get("media") or {}).get("all") or [])[:6]:
+        out.append("[%s%s] %s" % (m.get("type") or "media", ": " + m["altText"] if m.get("altText") else "", m.get("url") or ""))
+    for c in (p.get("poll") or {}).get("choices") or []:
+        out.append("Poll: %s, %s%%" % (c.get("label"), c.get("percentage")))
+    note = p.get("community_note")
+    if note:
+        out.append("Community note: " + str(note.get("text") if isinstance(note, dict) else note))
+    if not quoted:
+        n = [(k, p.get(k)) for k in ("replies", "reposts", "likes", "views")]
+        out.append(", ".join("{:,} {}".format(v, k) for k, v in n if isinstance(v, int)))
+        if p.get("quote"):
+            out.append(_fx_post(p["quote"], True))
+    return "\n".join(out)
+
+
+def tool_x_post(url="", replies=False, **k):
+    """Read one X post (with its thread and, on request, top replies) or a profile."""
+    u = str(url).strip()
+    m = X_URL.search(u) or re.fullmatch(r"(\d{5,20})", u)
+    try:
+        if m:
+            d = _fx(("conversation/" if replies in (True, "true", 1) else "thread/") + m.group(1))
+            post = d.get("status")
+            if not post:
+                return "X post not available (%s). It may be deleted, private or age-restricted." % (d.get("message") or d.get("code"))
+            out = [_fx_post(post), "Link: " + str(post.get("url"))]
+            rest = [t for t in d.get("thread") or [] if t.get("id") != post.get("id")]
+            if rest:
+                out.append("Rest of the thread:\n" + "\n---\n".join("@%s: %s" % ((t.get("author") or {}).get("screen_name"), t.get("text")) for t in rest[:15]))
+            if d.get("replies"):
+                out.append("Replies:\n" + "\n".join("@%s: %s" % ((t.get("author") or {}).get("screen_name"), str(t.get("text"))[:280]) for t in d["replies"][:10]))
+            return "\n\n".join(out)
+        m = X_PROFILE.search(u)
+        if not m:
+            return "Give the link to an X post, or a @handle."
+        a = None
+        for _ in range(2):              # the profile lookup is hit and miss, so try twice
+            d = _fx("profile/" + m.group(1))
+            a = d.get("user")
+            if a:
+                break
+        if not a:
+            return "X profile not available (%s)." % (d.get("message") or d.get("code"))
+        return "%s (@%s)\n%s\n%s followers, %s following, %s posts. Joined %s.\nThis tool cannot list a profile's posts; it needs the link to a post." % (
+            a.get("name"), a.get("screen_name"), a.get("description") or "", a.get("followers"), a.get("following"), a.get("statuses"), a.get("joined"))
+    except Exception as e:
+        return "X lookup failed: %s" % e
+
+
 try:
     import websearch_mcp as web
     WEB_FUNCS = {"web_search": web.search, "web_news": web.news, "web_fetch": web.fetch, "web_weather": web.weather}
 except Exception as e:  # tools off, chat still works
     sys.stderr.write("web tools unavailable: %s\n" % e)
     WEB_FUNCS = {}
+if WEB_FUNCS:
+    WEB_FUNCS["x_post"] = tool_x_post
 
 
 def _fn(name, desc, props, required):
@@ -187,6 +263,10 @@ WEB_TOOLS = [
     _fn("web_fetch", "Main text of one web page.", {"url": {"type": "string"}}, ["url"]),
     _fn("web_weather", "Current weather and 7-day forecast for a place name. Always use this for weather.",
         {"location": {"type": "string"}}, ["location"]),
+    _fn("x_post", "Read an X (Twitter) post from its link: text, media, quoted post, thread and counts. Use this, not web_fetch, "
+        "for x.com and twitter.com links. A @handle returns the profile only.",
+        {"url": {"type": "string", "description": "post link or @handle"},
+         "replies": {"type": "boolean", "description": "also return top replies, default false"}}, ["url"]),
 ] if WEB_FUNCS else []
 
 # ---------- agent tools (always available) + obscura browser fallback ----------
@@ -688,20 +768,48 @@ TOOL_FUNCS = {**WEB_FUNCS, **AGENT_FUNCS}
 TOOLS = WEB_TOOLS + AGENT_TOOLS
 
 
-def prompt_raw(engine=None) -> str:
-    """Raw editable prompt text: the per-engine file if present, else the shared default."""
-    paths = ([os.path.join(PROMPTS_DIR, engine + ".txt")] if engine else []) + [PROMPT_FILE]
-    for p in paths:
-        try:
-            return open(p, encoding="utf-8").read()
-        except OSError:
-            continue
-    return ""
+def prompt_raw(engine) -> str:
+    """The prompt that belongs to this engine and to no other. A missing file is created once from the
+    shared starter text, so later edits to one engine never reach another."""
+    if engine not in MODEL_BACKENDS:
+        return ""
+    p = os.path.join(PROMPTS_DIR, engine + ".txt")
+    try:
+        return open(p, encoding="utf-8").read()
+    except OSError:
+        pass
+    try:
+        text = open(PROMPT_FILE, encoding="utf-8").read()
+        os.makedirs(PROMPTS_DIR, exist_ok=True)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return text
+    except OSError:
+        return ""
 
 
-def system_prompt(engine=None) -> str:
-    text = prompt_raw(engine).strip()
-    return text.replace("{date}", datetime.date.today().strftime("%A, %B %d, %Y"))
+def prompt_save(engine, text):
+    """Save one engine's prompt and keep the version it replaces in prompts/history."""
+    old = prompt_raw(engine)
+    if old == text:
+        return
+    hist = os.path.join(PROMPTS_DIR, "history")
+    os.makedirs(hist, exist_ok=True)
+    if old:
+        with open(os.path.join(hist, "%s-%s.txt" % (engine, time.strftime("%Y%m%d-%H%M%S"))), "w", encoding="utf-8") as fh:
+            fh.write(old)
+    p = os.path.join(PROMPTS_DIR, engine + ".txt")
+    with open(p + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(p + ".tmp", p)
+
+
+def system_prompt(engine) -> str:
+    return prompt_raw(engine).strip().replace("{date}", datetime.date.today().strftime("%A, %B %d, %Y"))
+
+
+def tools_for(web_on):
+    return (WEB_TOOLS if web_on else []) + AGENT_TOOLS
 
 
 # ---------- the package: model, speech recognizer, voice
@@ -726,7 +834,9 @@ UNBOUND_CMD = [LLAMA_SERVER, "-m", os.path.join(CAND, "unbound", "Qwen4-35B-A3B-
                "--mmproj", os.path.join(CAND, "unbound", "mmproj-BF16.gguf"), "--host", "127.0.0.1", "--port", "8091",
                "--ctx-size", "32768", "--n-gpu-layers", "99", "--n-cpu-moe", "34", "-ot", "per_layer_token_embd=CPU",
                "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
-               "--alias", "qwen4-35b-a3b-unbound", "--no-warmup", *TUNE_FLAGS]
+               "--alias", "qwen4-35b-a3b-unbound", "--no-warmup",
+               # measured 2026-12-21 (q2/effbench.log): 1024 chunks read prompts 29% faster; ngram-mod writes repeated text 46% faster
+               "--ubatch-size", "1024", "--spec-type", "ngram-mod", *TUNE_FLAGS]
 MODEL_BACKENDS = {
     "vanilla": {"alias": "qwen4-35b-a3b-stock", "group": "strata", "log": "strata-stock.log",
                 "cmd": ["cmd", "/c", STRATA_BIN, "serve", "--profile",
@@ -879,13 +989,28 @@ def stop_package():
         STATE["busy"] = ""
 
 
+LAST_USE = [0.0]        # when the model last got a request; its memory goes cold after a while
+
+
+def warm_if_idle():
+    """The page calls this when it opens, so the slow first read happens while the person is still typing."""
+    if time.time() - LAST_USE[0] < 240 or STATE["model_busy"] or live_group() is None:
+        return False
+    if any(not j.done for j in list(JOBS.values())):
+        return False
+    LAST_USE[0] = time.time()
+    threading.Thread(target=warm, daemon=True).start()
+    return True
+
+
 def warm():
     """Fill the model's prompt cache with the system prompt and tool list so the first question is fast."""
     import time
     for _ in range(60):
         try:
-            body = {"model": "x", "max_tokens": 1, "tools": TOOLS,
-                    "messages": [{"role": "system", "content": system_prompt()}, {"role": "user", "content": "hi"}]}
+            eng = current_engine()      # must match what _chat sends word for word, or the cache is useless
+            body = {"model": "x", "max_tokens": 1, "tools": tools_for(eng != "narrative"),
+                    "messages": [{"role": "system", "content": system_prompt(eng) + TOOL_NOTE}, {"role": "user", "content": "hi"}]}
             conn, r = upstream(body)
             r.read()
             conn.close()
@@ -942,7 +1067,9 @@ def switch_engine(which):
     STATE["want_model"] = True
     # Same process already up (e.g. Uncensored <-> Narrative): just flip the logical engine, no reload.
     if live_group() == target:
-        STATE["engine"] = which
+        if STATE["engine"] != which:
+            STATE["engine"] = which
+            threading.Thread(target=warm, daemon=True).start()   # same model, different prompt
         return
     STATE["model_busy"] = "starting"
     try:
@@ -1273,6 +1400,8 @@ def run_tool(name: str, args_json: str) -> str:
         args = json.loads(args_json or "{}")
     except ValueError:
         return "The tool arguments were not valid JSON."
+    if name == "web_fetch" and X_URL.search(str(args.get("url", ""))):
+        name = "x_post"                 # x.com pages have no readable text
     f = TOOL_FUNCS.get(name)
     if not f:
         return "Unknown tool %s." % name
@@ -1292,16 +1421,30 @@ def run_tool(name: str, args_json: str) -> str:
 # because the model otherwise answers from memory (made-up weather, a file link with no file, sums done in its head).
 _URL = re.compile(r"https?://\S+")
 INTENTS = [
+    ("x_post", X_URL),
     ("create_document", re.compile(r"\b(make|create|write|generate|save|export|draft|turn|put|give)\b.{0,80}(\b(docx|word doc(ument)?|document|markdown file|text file|csv|spreadsheet|html (page|file)|json file|pdf)\b|\.(md|txt|csv|json|html|docx)\b|\b(as|to|into) a (downloadable )?file\b|\bdownloadable\b)", re.I | re.S)),
     ("ascii_art", re.compile(r"\bascii\b", re.I)),
     ("web_weather", re.compile(r"\b(weather|forecast|temperature outside|is it (going to )?(rain|snow)|how (hot|cold) is it)\b", re.I)),
     ("web_news", re.compile(r"\b(news|headlines?|what happened (today|this week|yesterday))\b", re.I)),
     ("web_fetch", re.compile(r"\b(fetch|open|read|summari[sz]e|look at|check|what does|what's on|go to|visit)\b.{0,60}https?://", re.I | re.S)),
+    ("read_file", re.compile(r"\b(read|open|show|summari[sz]e|look at|check|what('s| is| does)|quote)\b.{0,60}(\b(file|document|checklist)\b.{0,40}\b(you|i|we) (just )?(made|created|saved|wrote|uploaded)|[\w-]+\.(md|txt|csv|json|docx|pdf|xlsx|pptx|epub)\b)", re.I | re.S)),
     ("book_status", re.compile(r"\bbook(s)?\b.{0,30}\b(status|progress|downloads?)\b|\b(status|progress)\b.{0,30}\bbook", re.I)),
     ("book_search", re.compile(r"\b(book catalog|search (the )?(catalog|archive)|find (me )?(the |a )?book|anna'?s archive)\b", re.I)),
     ("calculator", re.compile(r"(\d[\d,.]*\s*(\*\*|[*x×/^+\-−%])\s*\(?\d)|\b(calculate|compute|square root|percent of|\d+\s*% of)\b", re.I)),
     ("get_datetime", re.compile(r"\bwhat('s| is)? (the )?(date|time|day)\b|\btoday'?s date\b|\bwhat time is it\b", re.I)),
 ]
+
+
+def with_hint(msgs, tool):
+    """A copy of the messages with "use this tool" added to the last user message."""
+    out = list(msgs)
+    note = "\n\n(Call the %s tool for this.)" % tool
+    for i in range(len(out) - 1, -1, -1):
+        if out[i].get("role") == "user":
+            c = out[i].get("content")
+            out[i] = dict(out[i], content=(c + [{"type": "text", "text": note}]) if isinstance(c, list) else str(c or "") + note)
+            break
+    return out
 
 
 def forced_tool(text, offered):
@@ -1347,6 +1490,7 @@ def calls_in_text(text: str) -> dict:
 
 
 def upstream(body: dict):
+    LAST_USE[0] = time.time()
     conn = http.client.HTTPConnection(*UPSTREAM, timeout=600)
     conn.request("POST", "/v1/chat/completions", body=json.dumps(body),
                  headers={"Content-Type": "application/json"})
@@ -2131,10 +2275,14 @@ class Handler(BaseHTTPRequestHandler):
                 eng, text = None, None
             if eng not in MODEL_BACKENDS or not isinstance(text, str):
                 return self.reply(400, b'{"error":"engine + text required"}', "application/json")
-            os.makedirs(PROMPTS_DIR, exist_ok=True)
-            with open(os.path.join(PROMPTS_DIR, eng + ".txt"), "w", encoding="utf-8") as fh:
-                fh.write(text)
+            prompt_save(eng, text)
+            if eng == current_engine():
+                threading.Thread(target=warm, daemon=True).start()
             return self.reply(200, b'{"ok":true}', "application/json")
+        if self.path == "/warm":
+            if not self.authed():
+                return
+            return self.reply(200, json.dumps({"warming": warm_if_idle()}).encode(), "application/json")
         if self.path == "/engine":
             if not self.authed():
                 return
@@ -2312,6 +2460,8 @@ class Handler(BaseHTTPRequestHandler):
         wv = req.pop("web_search", None)
         web_pref = (eng != "narrative") if wv is None else bool(wv)
         sp = system_prompt(eng)
+        if getattr(self, "cid", None):              # site chats always use the live engine's own prompt
+            msgs = [m for m in msgs if m.get("role") != "system"]
         if sp and not any(m.get("role") == "system" for m in msgs):
             msgs.insert(0, {"role": "system", "content": sp})
         if msgs and msgs[0].get("role") == "system":
@@ -2339,7 +2489,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             LAST = 6                                     # agent: up to six tool rounds, then answer
             for rnd in range(LAST + 1):
-                offered = (WEB_TOOLS if web_pref else []) + AGENT_TOOLS   # web tools follow the page toggle; agent tools are always on
+                offered = tools_for(web_pref)   # web tools follow the page toggle; agent tools are always on
                 tools_on = bool(offered) and rnd < LAST
                 if rnd == LAST and any(m.get("role") == "tool" for m in msgs):
                     msgs.append({"role": "user", "content": "Answer my question now from the results above, briefly. Do not call any tools."})
@@ -2348,8 +2498,10 @@ class Handler(BaseHTTPRequestHandler):
                     body["tools"] = offered
                     force = forced_tool(last_user, offered) if rnd == 0 else None
                     if force:
-                        body["tools"] = [t for t in offered if t["function"]["name"] == force]
+                        # The tool list stays the same every round. It sits at the start of the prompt, so swapping it
+                        # made the model re-read the whole chat. The hint goes at the very end instead.
                         body["tool_choice"] = "required"
+                        body["messages"] = with_hint(msgs, force)
                 try:
                     conn, r = upstream(body)
                 except OSError as e:
@@ -2357,6 +2509,7 @@ class Handler(BaseHTTPRequestHandler):
                 if r.status != 200 and body.get("tool_choice"):     # server doesn't take tool_choice: offer the one tool only
                     r.read(); conn.close()
                     body.pop("tool_choice", None)
+                    body["tools"] = [t for t in offered if t["function"]["name"] == force]
                     try:
                         conn, r = upstream(body)
                     except OSError as e:
@@ -2458,7 +2611,7 @@ class Handler(BaseHTTPRequestHandler):
                         seen.add(sig)
                         if stream:
                             label = " ".join(str(v) for v in what.values())
-                            if name == "web_fetch":
+                            if name in ("web_fetch", "x_post"):
                                 label = re.sub(r"^https?://(www\.)?", "", label).split("/")[0]
                             sse({"gw_status": "%s: %s" % (name.replace("web_", ""), label[:60])})
                         result = run_tool(name, args)
